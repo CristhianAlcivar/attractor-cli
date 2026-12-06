@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createClient, readService, readAgent, serviceBody, unwrapService, withListedFields } from "../lib/api.mjs";
+import { createClient, listChannels, readService, readAgent, serviceBody, unwrapService, withListedFields } from "../lib/api.mjs";
 import { mockFetch, noSleep } from "./mock-fetch.mjs";
 
 const SERVICE = {
@@ -75,4 +75,26 @@ test("api reintenta con token nuevo tras un 401", async () => {
   const s = await readService(c.api, "srv-1");
   assert.equal(s.code, "srv-1");
   assert.equal(c.state.token, "t2");
+});
+
+test("listChannels recorre las páginas de GET /channel y devuelve code, nombre y proveedor", async () => {
+  const pages = {
+    1: [{ code: "11111111-1111-1111-1111-111111111111", name: "WhatsApp ventas", provider: "WHATSAPP", type: "MESSAGE" }],
+    2: [{ code: "22222222-2222-2222-2222-222222222222", name: "Widget web", provider: "WEBCHAT", type: "MESSAGE" }],
+  };
+  const c = client({
+    "GET /api/channel": (req) => ({ page: Number(req.query.page), total: 2, channels: pages[req.query.page] || [] }),
+  });
+  const list = await listChannels(c.api, { search: "a" });
+  assert.deepEqual(list.map((x) => [x.code.slice(0, 2), x.name, x.provider]), [
+    ["11", "WhatsApp ventas", "WHATSAPP"],
+    ["22", "Widget web", "WEBCHAT"],
+  ]);
+  assert.equal(c.calls.length, 2);
+  assert.equal(c.calls[0].query.search, "a");
+});
+
+test("listChannels explica el permiso que falta ante un 403", async () => {
+  const c = client({ "GET /api/channel": () => ({ status: 403, body: { success: false, error: "Forbidden" } }) });
+  await assert.rejects(listChannels(c.api), /CHANNEL \(leer\)/);
 });

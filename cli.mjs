@@ -12,11 +12,18 @@
 //   attractor doctor <spec.json> [--profile p]   Revisa la spec contra la plataforma, sin cambiar nada
 //   attractor init [carpeta]           Crea spec.json de ejemplo
 //   attractor list [--workspace w] [--search t] [--json] [--profile p]   Lista todos los agentes
+//   attractor channels [--search t] [--json] [--profile p]   Lista los canales con su uuid (para `channel`)
+//   attractor flow get <agente> [--out lienzo.json]          Lienzo del agente (answers.flowData)
+//   attractor flow check <lienzo.json> [<agente>]            Valida el lienzo y los allowedTools de cada subflow
+//   attractor flow apply <lienzo.json> [<agente>] [--dry-run] [--no-publish] [--force]
+//   attractor chat <agente> [--user id] [--message m] [--tools]   Conversa por turnos por el disparador
+//   attractor logs <agente> [--since 30m|2h|ISO] [--tool t] [--errors] [--limit N] [--json]
 //
 // Sin dependencias: Node 18+.
 
 import { spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import readline from "node:readline";
@@ -24,6 +31,11 @@ import {
   CONFIG_FILE, loadConfig, saveConfig, resolveProfile, fetchToken, fetchWorkspaces, normalizeBaseUrl,
   applyProfileToEnv,
 } from "./profiles.mjs";
+import { listChannels, readAgent } from "./lib/api.mjs";
+import { cleanFlow, diffFlow, flowOf, sameFlow, saveFlow, validateFlow } from "./lib/flow.mjs";
+import { connectClient, ensureTrigger, findAgent } from "./lib/session.mjs";
+import { describeHandoff, triggerTurn } from "./lib/trigger.mjs";
+import { fetchToolLogs, formatToolLog, parseSince } from "./lib/toollogs.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_URL = "https://attractoragents.com";
@@ -35,9 +47,10 @@ const flag = (name) => {
   const a = rest[i];
   return a.includes("=") ? a.slice(a.indexOf("=") + 1) : rest[i + 1];
 };
-const positional = () => rest.filter((a, i) => !a.startsWith("--") && !(i > 0 && /^--(profile|url|client-id|search|workspace|runs)$/.test(rest[i - 1])));
+const VALUE_FLAGS = /^--(profile|url|client-id|search|workspace|runs|out|user|message|since|limit|tool)$/;
+const positional = () => rest.filter((a, i) => !a.startsWith("--") && !(i > 0 && VALUE_FLAGS.test(rest[i - 1])));
 
-const commands = { login, profiles, use, whoami, logout, apply, doctor, init, list, agents: list, help };
+const commands = { login, profiles, use, whoami, logout, apply, doctor, init, list, agents: list, channels, flow, chat, logs, help };
 const run = commands[cmd] || help;
 run().catch((err) => {
   console.error(`✗ ${err.message}`);
@@ -188,7 +201,9 @@ async function connect() {
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok || body.success === false) {
-      throw new Error(`GET /api${path} → ${res.status}: ${body.error?.message || body.error || ""}`);
+      const err = new Error(`GET /api${path} → ${res.status}: ${body.error?.message || body.error || ""}`);
+      err.status = res.status;
+      throw err;
     }
     return body.data ?? body;
   };
@@ -256,6 +271,226 @@ async function list() {
   console.log(`\nAbrir uno: ${baseUrl}/agents/<código>/playground`);
 }
 
+// Canales activos con su uuid, para copiarlo en `channel` de la spec.
+async function channels() {
+  const { workspaces, api } = await connect();
+  const ws = workspaces.find((w) => w.is_default) || workspaces[0];
+  const search = flag("search");
+  const rows = await listChannels((_method, path) => api(path, ws.code), { search });
+  rows.sort((a, b) => String(a.provider).localeCompare(String(b.provider)) || String(a.name).localeCompare(String(b.name), "es"));
+
+  if (rest.includes("--json")) return console.log(JSON.stringify(rows, null, 2));
+
+  console.log(`${rows.length} canal(es)${search ? ` que coinciden con «${search}»` : ""}`);
+  if (!rows.length) return console.log("\nNo hay canales. Conecta uno desde el panel (Canales) y vuelve a listar.");
+  const w = Math.min(40, Math.max(6, ...rows.map((r) => String(r.name ?? "—").length)));
+  console.log(`\n  ${"Nombre".padEnd(w)}  ${"Proveedor".padEnd(10)}  ${"Tipo".padEnd(8)}  uuid`);
+  for (const r of rows) {
+    const name = String(r.name ?? "—");
+    const shown = name.length > w ? name.slice(0, w - 1) + "…" : name;
+    console.log(`  ${shown.padEnd(w)}  ${String(r.provider ?? "—").padEnd(10)}  ${String(r.type ?? "—").padEnd(8)}  ${r.code}`);
+  }
+  console.log('\nEn la spec: "channel": "<uuid>"');
+}
+
+// ---------------------------------------------------------------- Lienzo, chat y registros
+
+async function session() {
+  applyProfileToEnv(flag("profile"));
+  return connectClient({ normalizeBaseUrl, workspace: flag("workspace") });
+}
+
+const err = (...a) => console.error(...a); // avisos a stderr: `flow get > lienzo.json` queda limpio
+
+// attractor flow get|check|apply
+async function flow() {
+  const [sub, ...args] = positional();
+  if (sub === "get") return flowGet(args[0]);
+  if (sub === "check") return flowCheck(args[0], args[1]);
+  if (sub === "apply") return flowApply(args[0], args[1]);
+  throw new Error("Uso: attractor flow get <agente> [--out lienzo.json] | flow check <lienzo.json> [<agente>] | flow apply <lienzo.json> [<agente>] [--dry-run] [--no-publish] [--force]");
+}
+
+async function flowGet(agentName) {
+  if (!agentName) throw new Error("Uso: attractor flow get <agente> [--out lienzo.json]");
+  const { api } = await session();
+  const service = await findAgent(api, agentName);
+  const { prompt } = await readAgent(api, service.code);
+  const f = flowOf(prompt);
+  if (!f) throw new Error(`«${service.name}» no tiene lienzo (design_mode: ${prompt?.answers?.design_mode ?? "prompt"}).`);
+  const a = prompt.answers;
+  if (a.flowData && a.flow_data && !sameFlow(a.flowData, a.flow_data)) {
+    err("⚠ flowData y flow_data son distintos en el agente; se exporta flowData (flow apply los iguala).");
+  }
+  // `agent` permite `flow apply lienzo.json` sin repetir el nombre; no se guarda en el agente.
+  const out = JSON.stringify({ agent: service.name, ...f }, null, 2) + "\n";
+  const file = flag("out");
+  if (file) {
+    writeFileSync(file, out);
+    err(`✓ ${file}: ${f.nodes?.length ?? 0} nodos, ${f.edges?.length ?? 0} aristas (${service.name})`);
+  } else {
+    process.stdout.write(out);
+  }
+}
+
+function readFlowFile(file) {
+  if (!file) throw new Error("Falta el archivo del lienzo (attractor flow get <agente> > lienzo.json).");
+  const raw = JSON.parse(readFileSync(file, "utf8"));
+  return { raw, flow: cleanFlow(raw) };
+}
+
+function report(check) {
+  for (const sf of check.subflows) {
+    const mark = sf.missing.length ? "✗" : "✓";
+    console.log(`${mark} subflow «${sf.label}» → ${sf.agent}`);
+    console.log(`    allowedTools: ${sf.allowed.join(", ") || "(ninguna)"}`);
+    console.log(`    disponibles:  ${sf.available.join(", ") || "(ninguna)"}`);
+  }
+  for (const w of check.warnings) console.log(`⚠ ${w}`);
+  for (const e of check.errors) console.log(`✗ ${e}`);
+}
+
+async function flowCheck(file, agentName) {
+  const { raw, flow: f } = readFlowFile(file);
+  const { api } = await session();
+  const check = await validateFlow(api, f);
+  report(check);
+  const name = agentName || raw.agent;
+  if (name) {
+    const service = await findAgent(api, name);
+    const { prompt } = await readAgent(api, service.code);
+    const changes = diffFlow(flowOf(prompt), f);
+    console.log(changes.length ? `\nFrente a «${service.name}»:\n  ${changes.join("\n  ")}` : `\nIgual al lienzo de «${service.name}».`);
+  }
+  console.log(check.errors.length ? `\n✗ ${check.errors.length} error(es) en el lienzo` : "\n✓ Lienzo válido");
+  if (check.errors.length) process.exit(1);
+}
+
+async function flowApply(file, agentName) {
+  const { raw, flow: f } = readFlowFile(file);
+  const name = agentName || raw.agent;
+  if (!name) throw new Error("¿A qué agente? Pásalo como argumento o deja el campo \"agent\" que pone flow get.");
+  const dry = rest.includes("--dry-run");
+  const { api } = await session();
+  const service = await findAgent(api, name);
+  console.log(`· Agente: ${service.name} (${service.code})`);
+
+  const check = await validateFlow(api, f);
+  report(check);
+  if (check.errors.length) {
+    if (!rest.includes("--force")) throw new Error(`El lienzo tiene ${check.errors.length} error(es); corrígelos (o --force para aplicarlo igual).`);
+    console.log("⚠ --force: se aplica con errores");
+  }
+
+  const { prompt, promptCode } = await readAgent(api, service.code);
+  if (!promptCode) throw new Error("La configuración del agente no tiene prompt.");
+  const a = prompt.answers || {};
+  const changes = diffFlow(flowOf(prompt), f);
+  const unequal = a.flowData && a.flow_data && !sameFlow(a.flowData, a.flow_data);
+  if (!changes.length && !unequal && a.flowData && a.flow_data) return console.log("· Lienzo: sin cambios");
+  console.log(`· Lienzo: ${changes.length ? `${changes.length} cambio(s)` : "igualar flowData y flow_data"}`);
+  for (const c of changes) console.log(`    ${c}`);
+  if ((a.design_mode ?? "prompt") === "prompt") {
+    console.log("⚠ El prompt está en design_mode «prompt»: el agente no usará el lienzo hasta cambiarlo a «hybrid» o «flow» en el panel.");
+  }
+  if (dry) return console.log("\nSimulación (--dry-run): no se escribió nada.");
+
+  const out = await saveFlow(api, promptCode, f, { log: console.log });
+  console.log(`✓ Lienzo guardado (flowData y flow_data)${out.recovered ? " — la API respondió error pero quedó guardado" : ""}`);
+  if (rest.includes("--no-publish")) return console.log("· Sin publicar (--no-publish): el disparador y los canales siguen con la versión publicada.");
+  const pub = await api("POST", `/service/${service.code}/publish`, { json: {} });
+  console.log(`✓ Publicado${pub?.version != null ? ` (versión ${pub.version})` : ""}`);
+}
+
+// attractor chat <agente>: un turno por línea, misma conversación (mismo user_id).
+async function chat() {
+  const [name] = positional();
+  if (!name) throw new Error("Uso: attractor chat <agente> [--user id] [--message m] [--tools]");
+  const { api, base } = await session();
+  const service = await findAgent(api, name);
+  const showTools = rest.includes("--tools");
+  const newUser = () => `chat-${randomBytes(4).toString("hex")}`;
+  let userId = flag("user") || newUser();
+  const { token, restore } = await ensureTrigger(api, service, {
+    newToken: () => randomBytes(24).toString("hex"), log: (m) => err(m),
+  });
+
+  let restored = false;
+  const done = async () => {
+    if (restored) return;
+    restored = true;
+    await restore().catch((e) => err(`⚠ No se pudo restaurar el disparador: ${e.message}`));
+  };
+  process.on("SIGINT", () => { done().finally(() => process.exit(130)); });
+
+  const turn = async (message) => {
+    const r = await triggerTurn({ base, serviceCode: service.code, token, message, userId });
+    const meta = [`status: ${r.status ?? "—"}`, describeHandoff(r.handoff) && `handoff: ${describeHandoff(r.handoff)}`, r.conversationId && `conv: ${r.conversationId}`].filter(Boolean);
+    console.log(`  [${meta.join(" · ")}]`);
+    console.log(r.reply != null ? `${service.name}: ${r.reply}` : `✗ ${r.error}`);
+    if (showTools) {
+      // Los registros llegan con retraso; los de los subflows van con el serviceId del raíz.
+      await new Promise((ok) => setTimeout(ok, 2000));
+      const rows = await fetchToolLogs(api, { serviceCode: service.code, since: r.startedAt, limit: 50 })
+        .catch((e) => { console.log(`  (registros: ${e.message})`); return null; });
+      if (rows) {
+        const mine = rows.filter((x) => !r.conversationId || !x.conversationId || x.conversationId === r.conversationId);
+        if (!mine.length) console.log("  herramientas: ninguna");
+        for (const x of mine) console.log("  " + formatToolLog(x).replace(/\n/g, "\n  "));
+      }
+    }
+  };
+
+  try {
+    const one = flag("message");
+    if (one) return await turn(one);
+    console.log(`Conversando con «${service.name}» (versión publicada) · user_id ${userId}`);
+    console.log("  /nuevo = conversación nueva · /salir (o Ctrl+D) = terminar\n");
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: process.stdin.isTTY });
+    const prompt = () => process.stdin.isTTY && rl.prompt();
+    rl.on("SIGINT", () => rl.close()); // Ctrl+C termina el bucle y restaura el disparador
+    rl.setPrompt("Tú: ");
+    prompt();
+    for await (const line of rl) {
+      const msg = line.trim();
+      if (msg === "/salir" || msg === "/exit") break;
+      if (msg === "/nuevo") { userId = newUser(); console.log(`· Conversación nueva · user_id ${userId}`); prompt(); continue; }
+      if (msg) {
+        if (!process.stdin.isTTY) console.log(`Tú: ${msg}`);
+        await turn(msg);
+      }
+      prompt();
+    }
+    rl.close();
+  } finally {
+    await done();
+  }
+}
+
+// attractor logs <agente>: registros de herramientas con argumentos, errores y duración.
+async function logs() {
+  const [name] = positional();
+  if (!name) throw new Error("Uso: attractor logs <agente> [--since 30m|2h|1d|ISO] [--tool t] [--errors] [--limit N] [--json]");
+  const since = parseSince(flag("since"));
+  const limit = Math.min(500, Math.max(1, Number(flag("limit") ?? 100) || 100));
+  const { api } = await session();
+  const service = await findAgent(api, name);
+  let rows = await fetchToolLogs(api, { serviceCode: service.code, since, limit });
+  const tool = flag("tool");
+  if (tool) rows = rows.filter((r) => r.tool === tool);
+  if (rest.includes("--errors")) rows = rows.filter((r) => r.error);
+  if (rest.includes("--json")) return console.log(JSON.stringify(rows, null, 2));
+
+  console.log(`${rows.length} registro(s) de «${service.name}» desde ${since.replace("T", " ").slice(0, 19)} UTC${tool ? ` · ${tool}` : ""}`);
+  for (const r of rows) console.log(formatToolLog(r, { width: process.stdout.columns || 160 }));
+  if (!rows.length || rows.length >= limit) console.log("");
+  if (rows.length >= limit) console.log(`Hay más: sube --limit (máx. 500) o acota --since.`);
+  if (!rows.length) {
+    console.log("Si este agente es un especialista de un lienzo, lo que hace dentro del lienzo se registra con");
+    console.log("el agente raíz: consulta los registros del raíz.");
+  }
+}
+
 async function init() {
   const [dir = "."] = positional();
   const target = resolve(dir);
@@ -279,11 +514,26 @@ async function help() {
   attractor logout [<perfil>]               Borra un perfil
   attractor list [--workspace w] [--search t] [--json]
                                             Lista todos los agentes de la organización
+  attractor channels [--search t] [--json]  Lista los canales con su uuid (campo channel)
   attractor init [carpeta]                  Crea una spec.json de ejemplo
   attractor apply <spec.json> [--dry-run] [--test-only] [--runs N] [--voice] [--profile p]
   attractor doctor <spec.json> [--profile p]
-                                            Revisa agente, disparador, acciones, tablas e
-                                            integraciones sin cambiar nada
+                                            Revisa agente, disparador, acciones (y si sus URLs
+                                            responden a tiempo), lienzo, tablas e integraciones
+                                            sin cambiar nada
+  attractor flow get <agente> [--out lienzo.json]
+                                            Exporta el lienzo (answers.flowData)
+  attractor flow check <lienzo.json> [<agente>]
+                                            Valida nodos, rutas y los allowedTools de cada
+                                            subflow contra su especialista
+  attractor flow apply <lienzo.json> [<agente>] [--dry-run] [--no-publish] [--force]
+                                            Guarda flowData y flow_data iguales y publica
+  attractor chat <agente> [--user id] [--message m] [--tools]
+                                            Conversa por turnos por el disparador (status,
+                                            handoff y, con --tools, herramientas del turno)
+  attractor logs <agente> [--since 30m|2h|1d|ISO] [--tool t] [--errors] [--limit N] [--json]
+                                            Registros de herramientas: argumentos, errores y
+                                            duración (los de subflows están en el raíz)
 
 Credenciales: con --profile manda ese perfil. Sin él: variables ATTRACTOR_*, .env junto a la
 spec, ATTRACTOR_PROFILE o el perfil por defecto (${CONFIG_FILE}).`);

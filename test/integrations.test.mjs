@@ -17,8 +17,17 @@ test("key con formato inválido o ausente: error sin mostrar la key", () => {
   const bad = resolveIntegrations({ google_maps: { api_key_env: "MAPS" } }, { MAPS: "sk-no-es-google-123" });
   assert.match(bad.errors[0], /no tiene formato/);
   assert.ok(!bad.errors[0].includes("sk-no-es-google"));
-  const missing = resolveIntegrations({ google_maps: { api_key_env: "MAPS" } }, {});
-  assert.match(missing.errors[0], /falta la variable MAPS/);
+});
+
+test("sin la variable de la key: no es error, se deja la key del agente y se avisa", () => {
+  const r = resolveIntegrations({ google_maps: { api_key_env: "MAPS", region: "EC" } }, {});
+  assert.deepEqual(r.errors, []);
+  assert.equal(r.keyFromAgent, true);
+  assert.match(r.warnings[0], /no está la variable MAPS; se deja la key que ya tiene el agente/);
+  assert.equal(r.patch.google_maps.api_key, undefined, "no manda api_key: el merge conserva la guardada");
+  assert.equal(r.patch.google_maps.region, "ec");
+  assert.deepEqual(diffIntegrations({ google_maps: { api_key: KEY, region: "ec" } }, r.patch), [], "nada que cambiar");
+  assert.deepEqual(diffIntegrations({ google_maps: { api_key: KEY, region: "co" } }, r.patch), ["Google Maps: region (co → ec)"]);
 });
 
 test("la spec no acepta api_key en claro ni dominios con esquema", () => {

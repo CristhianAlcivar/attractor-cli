@@ -80,3 +80,40 @@ test("doctor: token inválido corta temprano", async () => {
   assert.equal(checks.length, 1);
   assert.equal(checks[0].status, "fail");
 });
+
+test("doctor: URL que responde aquí pero da timeout en la plataforma", async () => {
+  const { fetch } = mockFetch(routes({
+    "GET /api/tool-logs": () => ({ rows: [
+      { act_resource_id: "consultar_pedido", act_metadata: { error: "mcp_call_error: timed out" } },
+      { act_resource_id: "consultar_pedido", act_metadata: { duration_ms: 200 } },
+    ] }),
+  }));
+  const client = createClient({ base: "https://x.test", clientId: "atr_1", clientSecret: "s", fetch, sleep: noSleep });
+  const spec = { name: "Stela", tools: [{ name: "consultar_pedido", url: "https://postman-echo.com/post", timeout: 5 }, { name: "crear_ticket", url: "https://caido.test/x" }] };
+  const probe = async (url) => (url.includes("caido") ? { ok: false, detail: "sin respuesta en 10 s" } : { ok: true, ms: 120, status: 405 });
+  const checks = await runDoctor({ spec, client, env: {}, probe });
+  const urls = checks.filter((c) => c.area === "URL de acción");
+  assert.equal(urls[0].status, "fail");
+  assert.match(urls[0].detail, /responde desde aquí en 120 ms.*2 llamada\(s\).*1 con timeout.*no es alcanzable desde la plataforma/);
+  assert.equal(urls[1].status, "fail");
+  assert.match(urls[1].detail, /no responde desde aquí: sin respuesta en 10 s/);
+});
+
+test("doctor: revisa el lienzo del agente y los allowedTools de cada subflow", async () => {
+  const flow = { nodes: [
+    { id: "n1", type: "router", router: { routes: [{ key: "a", description: "x", targetNodeId: "n2" }] } },
+    { id: "n2", type: "subflow", label: "Esp", subflow: { agentId: "s1", allowedTools: ["consultar_pedido", "no_existe"] } },
+  ], edges: [] };
+  const prompt = { "GET /api/prompt/p1": () => ({ code: "p1", dataactions: [{ code: "da1", name: "consultar_pedido" }], answers: { data_tables: [], design_mode: "hybrid", flowData: flow, flow_data: flow } }) };
+
+  // Con web scraping activo, un nombre desconocido podría ser esa herramienta: aviso.
+  let lienzo = (await doctor(prompt)).filter((c) => c.area === "Lienzo");
+  assert.ok(lienzo.some((c) => c.status === "warn" && /no_existe.*web scraping/.test(c.detail)));
+
+  // Sin scraping: error.
+  lienzo = (await doctor({
+    ...prompt,
+    "GET /api/service/s1": () => ({ service: { code: "s1", name: "Stela", configuration: { code: "c1" }, publishedVersion: 4, integrations: {} } }),
+  })).filter((c) => c.area === "Lienzo");
+  assert.ok(lienzo.some((c) => c.status === "fail" && /no_existe \(no es una acción de datos/.test(c.detail)));
+});

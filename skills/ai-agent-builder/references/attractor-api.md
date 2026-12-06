@@ -101,6 +101,8 @@ La key de Maps **no va en la spec**: `api_key_env` dice en qué variable de ento
 junto a la spec) está. Se valida `^AIza[\w-]{30,}$` y nunca se imprime: los mensajes dicen
 «key guardada (N car.)». `region` es ISO 3166-1 alfa-2 en minúsculas; `rate_limit_per_minute`,
 de 1 a 6000. Ojo: `GET /api/service/:code` devuelve la key en claro; no lo vuelques en logs.
+Si la variable no está definida, la CLI manda `google_maps` sin `api_key` (el merge conserva la
+guardada) y solo avisa; es error si el agente no tiene key.
 
 ### Tablas de datos
 
@@ -169,7 +171,9 @@ nombra y termina con código 2.
   `new_conversation: true` cambia a uno nuevo desde ese caso, y cada corrida de `--runs` usa uno
   nuevo.
 - **Canal**: con `channel` (uuid de `GET /api/channel`) el script despliega el agente en ese
-  canal; sin él no lo despliega en ninguno.
+  canal; sin él no lo despliega en ninguno. `GET /api/channel?page=&limit=&search=` responde
+  `{ data: { total, channels: [{ code, name, provider, type, description }] } }` y exige
+  CHANNEL (leer); `attractor channels` lo lista.
 - **Pruebas de voz** (`--voice` o `testing.voice`): no pasan por la API de Attractor. Piper
   (`piper-service`, `POST /tts` multipart `text`, `voice`, `speed` → WAV) dice el mensaje y la
   respuesta; con `ATTRACTOR_STT_URL` apuntando a `speech-service` (`POST /stt?format=wav&language=es-ES`,
@@ -178,3 +182,28 @@ nombra y termina con código 2.
 - **Borrar un agente de prueba**: `DELETE /api/service/:code`, `/api/prompt/:code` y
   `/api/data-action/:code`. `DELETE /api/configuration/:code` exige permiso de borrar
   CONFIGURATION; sin él la configuración queda huérfana y se borra en el panel.
+
+## Lienzo (agente con flujo)
+
+- **Dónde vive**: en el prompt del agente raíz, `answers.flowData` y una copia idéntica en
+  `answers.flow_data` (`{ version, updatedAt, nodes, edges }`). Se escribe con
+  `PUT /api/prompt/:code` reenviando todo `answers` (y `name`); la CLI guarda ambas iguales y
+  relee para confirmarlo. `answers.design_mode` (`prompt` | `hybrid` | `flow`) decide si se usa.
+- **Nodos**: `router.routes[] = { key, description, priority, targetNodeId }`,
+  `router.fallbackRoute`, `router.confidenceThreshold`, `router.extractableVariables`;
+  `subflow = { agentId, agentName, workerName, objective, allowedTools, inputMapping,
+  outputMapping, returnMode, returnNodeId, timeoutSeconds, maxRetries, ... }`;
+  `transfer = { transferMode, transferTarget }`; `question.options`; `farewell`.
+  `edges[] = { id, from, to, priority, condition }`.
+- **`allowedTools`**: nombres de acciones de datos del especialista (`agentId`) o herramientas de
+  la plataforma que tenga activas (`query_data_table` con `answers.data_tables`,
+  `search_knowledge` con KB, las de Maps con `integrations.google_maps.api_key`). Un nombre que
+  el especialista no tiene falla con «La herramienta 'X' no está disponible en este agente» y no
+  queda en `/api/tool-logs`.
+- **Registros**: `GET /api/tool-logs?serviceId=&startDate=&limit=` responde `rows[]` con
+  `act_date`, `act_action`, `act_resource_id` (herramienta) y `act_metadata` (JSON en texto:
+  `args`, `error`, `result`, duración). Lo que hace un subflow se registra con el `serviceId`
+  del agente **raíz**. Los argumentos sensibles llegan enmascarados (`******5678`).
+- **Timeouts desde la plataforma**: una URL que responde desde la máquina local puede dar
+  `mcp_call_error: timed out` o `timeout of 30000ms exceeded` desde la plataforma (p. ej.
+  postman-echo.com). `attractor doctor` cruza la prueba local con esos registros.

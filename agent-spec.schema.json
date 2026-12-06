@@ -89,8 +89,9 @@
       }
     },
 
-    "channel": { "type": "string", "format": "uuid", "description": "Canal donde desplegarlo (GET /api/channel). Sin canal no se despliega." },
+    "channel": { "type": "string", "format": "uuid", "description": "Canal donde desplegarlo: uuid de `attractor channels` (GET /api/channel). Sin canal no se despliega." },
     "publish": { "type": "boolean", "default": true },
+    "flow": { "type": "string", "pattern": "\\.json$", "description": "Lienzo del agente (modo híbrido/flujo): ruta, relativa a la spec, al JSON que da `attractor flow get <agente>`. apply lo valida (rutas, aristas y allowedTools de cada subflow contra su especialista) y lo guarda en answers.flowData y answers.flow_data, iguales." },
     "http_trigger": {
       "type": "object",
       "additionalProperties": false,
@@ -110,6 +111,7 @@
       "description": "Cómo se corren las pruebas.",
       "properties": {
         "runs": { "type": "integer", "minimum": 1, "maximum": 10, "default": 1, "description": "Corridas de la suite (--runs lo sobrescribe). Cada corrida usa una conversación nueva." },
+        "show_tools": { "type": "boolean", "description": "Muestra las herramientas usadas en cada turno (de GET /api/tool-logs), aunque el caso no tenga called_tool. Por defecto true si la spec tiene flow: las de los subflows se registran con el agente raíz." },
         "pass_threshold": { "type": "number", "exclusiveMinimum": 0, "default": 0.6667, "description": "Mínimo para que un caso pase: fracción de las corridas (por defecto 2 de 3) o número de corridas." },
         "voice": {
           "type": "object",
@@ -220,6 +222,10 @@
             "called_tool": {
               "oneOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" }, "minItems": 1 }],
               "description": "Herramienta(s) que el agente debía usar. Se verifica con las trazas del disparador o, si no las trae, con GET /api/tool-logs; si ninguna está disponible queda como «no verificable» (aviso)."
+            },
+            "not_called_tool": {
+              "oneOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" }, "minItems": 1 }],
+              "description": "Herramienta(s) que el agente NO debía usar en este turno (p. ej. bloquear_tarjeta antes de que el cliente confirme). Se verifica con GET /api/tool-logs; incluye lo que hicieron los subflows del lienzo."
             }
           }
         }

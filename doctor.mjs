@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Revisa una spec contra la plataforma sin cambiar nada (ver lib/doctor.mjs).
+// Revisa una spec contra la plataforma sin cambiar nada (ver lib/doctor.mjs): agente, disparador,
+// acciones (y si sus URLs responden a tiempo), lienzo, tablas e integraciones.
 //
 //   node doctor.mjs <spec.json> [--profile <nombre>]
 //
@@ -12,6 +13,7 @@ import { applyProfileToEnv, normalizeBaseUrl } from "./profiles.mjs";
 import { parseArgs } from "./lib/args.mjs";
 import { createClient } from "./lib/api.mjs";
 import { formatChecks, runDoctor } from "./lib/doctor.mjs";
+import { cleanFlow } from "./lib/flow.mjs";
 
 const { flags, positional } = parseArgs(process.argv.slice(2), ["profile"]);
 const [specPath] = positional;
@@ -36,7 +38,8 @@ try {
 
   console.log(`attractor doctor · ${spec.name ?? "(sin nombre)"} · ${base}${used ? ` · perfil ${used}` : ""}\n`);
   const client = createClient({ base, clientId, clientSecret });
-  const checks = await runDoctor({ spec, client, wantedWorkspace: process.env.ATTRACTOR_WORKSPACE || "" });
+  const flow = spec.flow ? cleanFlow(JSON.parse(readFileSync(resolve(specDir, spec.flow), "utf8"))) : null;
+  const checks = await runDoctor({ spec, client, flow, wantedWorkspace: process.env.ATTRACTOR_WORKSPACE || "" });
   console.log(formatChecks(checks));
   process.exit(checks.some((c) => c.status === "fail") ? 1 : 0);
 } catch (err) {

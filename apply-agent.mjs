@@ -3,7 +3,7 @@
 // La spec es la fuente de verdad: si el agente no existe lo crea; si existe, calcula qué
 // cambió y solo actualiza eso. Luego publica y corre las pruebas con sus expectativas.
 //
-//   acciones de datos → base de conocimiento → prompt → configuración → agente → publicar → probar
+//   acciones de datos → base de conocimiento → prompt (y lienzo) → configuración → agente → publicar → probar
 //
 // Uso:
 //   node apply-agent.mjs <spec.json> [--dry-run] [--test-only] [--runs N]
@@ -41,7 +41,9 @@ import { applyDataTables, loadTable, validateDataTablesSpec } from "./lib/tables
 import { verifyLinks } from "./lib/verify.mjs";
 import { parseArgs } from "./lib/args.mjs";
 import { createVoiceRunner, DEFAULT_PIPER_URL } from "./lib/voice.mjs";
-import { createToolLogLookup, extractToolCalls, runSuite, triggerPlan, DEFAULT_PASS_THRESHOLD } from "./lib/testing.mjs";
+import { createToolLogLookup, runSuite, triggerPlan, DEFAULT_PASS_THRESHOLD } from "./lib/testing.mjs";
+import { triggerTurn as callTrigger } from "./lib/trigger.mjs";
+import { cleanFlow, diffFlow, flowOf, sameFlow, validateFlow, validateFlowShape } from "./lib/flow.mjs";
 
 const { flags, positional } = parseArgs(process.argv.slice(2), ["profile", "runs"]);
 const PROFILE = typeof flags.profile === "string" ? flags.profile : undefined;
@@ -89,9 +91,17 @@ const WRITE_VERIFY_DELAY_MS = Number(process.env.ATTRACTOR_VERIFY_DELAY_MS ?? 20
 
 validateSpec(spec);
 const TESTS = normalizeTests(spec);
+// Lienzo (spec.flow = ruta a un JSON como el que da `attractor flow get`).
+const FLOW = spec.flow ? cleanFlow(JSON.parse(readFileSync(resolve(specDir, spec.flow), "utf8"))) : null;
+if (FLOW) {
+  const shape = validateFlowShape(FLOW);
+  for (const w of shape.warnings) console.log(`⚠ Lienzo: ${w}`);
+  if (shape.errors.length) fail(`El lienzo ${spec.flow} no es válido:\n  - ${shape.errors.join("\n  - ")}`);
+}
 
 // Integraciones: la key de Maps sale del entorno (api_key_env). Nunca se imprime.
 const INTEGRATIONS = resolveIntegrations(spec.integrations, process.env);
+for (const w of INTEGRATIONS.warnings) console.log(`⚠ ${w}`);
 if (INTEGRATIONS.errors.length) {
   if (DRY_RUN) for (const e of INTEGRATIONS.errors) console.log(`⚠ ${e}`);
   else fail(INTEGRATIONS.errors.join("\n  "));
@@ -345,9 +355,10 @@ async function createPrompt(dataActionCodes, tableCodes) {
       hide_ids_from_ai: true,
       knowledge_graph: { enabled: false, context: "" },
       data_tables: (tableCodes || []).filter((c) => c !== NEW),
+      ...(FLOW ? { design_mode: "hybrid", flowData: stampFlow(FLOW), flow_data: stampFlow(FLOW) } : {}),
     },
   };
-  const data = await mutate(`Prompt "${spec.name}": crear`, () => api("POST", "/prompt", { json: body }));
+  const data = await mutate(`Prompt "${spec.name}": crear${FLOW ? " (con lienzo)" : ""}`, () => api("POST", "/prompt", { json: body }));
   return data === NEW ? NEW : findCode(data);
 }
 
@@ -383,6 +394,23 @@ async function updatePrompt(promptCode, dataActionCodes, tableCodes) {
     }
   }
 
+  // Lienzo: flowData y flow_data se guardan siempre iguales.
+  let flowChanged = false;
+  if (FLOW) {
+    const have = flowOf(current);
+    if (!sameFlow(have, FLOW) || !sameFlow(answers.flow_data, answers.flowData)) {
+      const changes = diffFlow(have, FLOW);
+      diffs.push(`lienzo (${changes.length ? `${changes.length} cambio(s)` : "flowData y flow_data distintos"})`);
+      for (const c of changes) log(`    ${c}`);
+      nextAnswers.flowData = stampFlow(FLOW);
+      nextAnswers.flow_data = nextAnswers.flowData;
+      flowChanged = true;
+    }
+    if ((nextAnswers.design_mode ?? "prompt") === "prompt") {
+      log("⚠ Lienzo: el prompt está en design_mode «prompt»; el agente no usa el lienzo hasta cambiarlo a «hybrid» o «flow» en el panel.");
+    }
+  }
+
   const body = {};
   const expected = {};
   if (diffs.length) {
@@ -391,6 +419,11 @@ async function updatePrompt(promptCode, dataActionCodes, tableCodes) {
     expected.answers = Object.fromEntries([...Object.keys(wanted), "data_tables"]
       .filter((k) => JSON.stringify(answers[k]) !== JSON.stringify(nextAnswers[k]))
       .map((k) => [k, nextAnswers[k]]));
+    if (flowChanged) {
+      const { updatedAt: _u, ...f } = nextAnswers.flowData;
+      expected.answers.flowData = f;
+      expected.answers.flow_data = f;
+    }
   }
 
   if (dataActionCodes) {
@@ -412,6 +445,9 @@ async function updatePrompt(promptCode, dataActionCodes, tableCodes) {
     log("· Prompt: sin cambios");
     return false;
   }
+  // service-service revisa nombres duplicados aun sin `name` (y sin nombre la
+  // consulta coincide con cualquier prompt): se reenvía el nombre actual.
+  if (current.name) body.name = current.name;
   await mutate(`Prompt: actualizar ${diffs.join(", ")}`, () => verified("Prompt",
     () => api("PUT", `/prompt/${promptCode}`, { json: body }),
     () => api("GET", `/prompt/${promptCode}`),
@@ -491,6 +527,9 @@ async function putService(service, patch) {
 }
 
 async function createService(configurationCode, kbs) {
+  if (INTEGRATIONS.keyFromAgent && !DRY_RUN) {
+    fail(`Google Maps: el agente es nuevo y no tiene key; define ${spec.integrations.google_maps.api_key_env}.`);
+  }
   const extras = [spec.channel && "desplegar en el canal", ...INTEGRATIONS.notes].filter(Boolean);
   const data = await mutate(`Agente "${spec.name}": crear${extras.length ? ` (${extras.join("; ")})` : ""}`, () =>
     api("POST", "/service", {
@@ -521,6 +560,10 @@ async function updateService(service, kbs) {
       diffs.push("base de conocimiento");
       patch.kbs = want.filter((c) => c !== NEW);
     }
+  }
+  if (INTEGRATIONS.keyFromAgent && !service.integrations?.google_maps?.api_key) {
+    const msg = `Google Maps: el agente no tiene key y no está ${spec.integrations.google_maps.api_key_env} para dársela.`;
+    if (DRY_RUN) log(`⚠ ${msg}`); else fail(msg);
   }
   if (INTEGRATIONS.patch) {
     const intgDiffs = diffIntegrations(service.integrations, INTEGRATIONS.patch);
@@ -571,36 +614,9 @@ async function restoreTrigger(serviceCode, trigger) {
     : "· Disparador HTTP apagado (usa http_trigger.keep para dejarlo encendido)");
 }
 
-// Un turno por el disparador. El disparador no exige JWT: se autentica con X-Trigger-Token.
-async function triggerTurn(serviceCode, token, message, userId) {
-  const startedAt = new Date().toISOString();
-  let res;
-  let body = {};
-  try {
-    res = await fetch(`${BASE}/api/agents/${serviceCode}/trigger`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Trigger-Token": token },
-      // test: la conversación queda como prueba (no cuenta en producción ni en facturación).
-      body: JSON.stringify({ message, user_id: userId, test: true }),
-    });
-    body = await res.json().catch(() => ({}));
-  } catch (err) {
-    return { reply: null, error: err.message, startedAt };
-  }
-  const data = body.data || {};
-  // status "error": el disparador responde un texto genérico («Error interno.»); no es una
-  // respuesta del agente y no debe pasar expectativas como not_contains.
-  if (data.status === "error") {
-    return { reply: null, error: `el agente falló (${data.error || data.reply?.text || "status error"})`, startedAt };
-  }
-  return {
-    reply: data.reply?.text ?? null,
-    error: body.error?.message ?? body.error ?? (data.status === "human_in_charge" ? "un asesor tiene la conversación" : `HTTP ${res.status}`),
-    toolCalls: extractToolCalls(data),
-    conversationId: data.conversation_id ?? null,
-    startedAt,
-  };
-}
+// Un turno por el disparador (lib/trigger.mjs).
+const triggerTurn = (serviceCode, token, message, userId) =>
+  callTrigger({ base: BASE, serviceCode, token, message, userId });
 
 // Pruebas de voz (--voice o testing.voice.enabled): Piper dice el mensaje y la respuesta.
 function voiceRunner() {
@@ -626,6 +642,9 @@ async function runTests(serviceCode, token, voice) {
     tests: TESTS,
     runs,
     passThreshold: spec.testing?.pass_threshold ?? DEFAULT_PASS_THRESHOLD,
+    // Con lienzo se muestran las herramientas de cada turno (las de los subflows se registran
+    // con el serviceId del raíz).
+    showTools: spec.testing?.show_tools ?? Boolean(FLOW),
     trigger: (message, userId) => triggerTurn(serviceCode, token, message, userId),
     lookupTools: createToolLogLookup(api, { serviceCode, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) }),
     newUserId: () => `prueba-${randomBytes(4).toString("hex")}`,
@@ -652,6 +671,14 @@ async function main() {
   if (TEST_ONLY) {
     if (!service) fail(`No existe el agente "${spec.name}" en este workspace.`);
   } else {
+    if (FLOW) {
+      const check = await validateFlow(api, FLOW);
+      for (const w of check.warnings) if (!w.includes("desconocido para la CLI")) log(`⚠ Lienzo: ${w}`);
+      for (const sf of check.subflows) {
+        log(`· Lienzo: subflow «${sf.label}» → ${sf.agent}: ${sf.allowed.length} herramienta(s)${sf.missing.length ? `, ${sf.missing.length} no disponible(s)` : " disponibles"}`);
+      }
+      if (check.errors.length) fail(`El lienzo no se puede aplicar:\n  - ${check.errors.join("\n  - ")}`);
+    }
     const dataActionCodes = await applyTools();
     const kbs = await applyKnowledgeBase();
     const tableCodes = await applyDataTables(spec.data_tables, {
@@ -757,6 +784,7 @@ function offlinePlan() {
     for (const c of columns) log(`      · ${c.key} (${c.type}${c.is_key ? ", búsqueda exacta" : ""}) ← «${c.label}»`);
   }
   log(`  → Prompt "${spec.name}" — objetivo: ${spec.objective}`);
+  if (FLOW) log(`  → Lienzo ${spec.flow}: ${FLOW.nodes.length} nodos, ${(FLOW.edges || []).length} aristas (los especialistas se revisan con credenciales)`);
   log(`  → Configuración con el modelo ${JSON.stringify(spec.model || "(primer proveedor)")}`);
   log(`  → Agente "${spec.name}"${spec.channel ? ` desplegado en el canal ${spec.channel}` : ""}`);
   for (const n of INTEGRATIONS.notes) log(`  → Integración ${n}`);
@@ -776,7 +804,7 @@ function validateSpec(s) {
     "$schema", "name", "description", "objective", "instructions", "tone", "language", "constraints",
     "initial_message", "scope_guard", "conversation_close_minutes", "max_tokens", "model",
     "temperature", "timezone", "knowledge_base", "data_tables", "tools", "integrations", "channel", "publish", "http_trigger",
-    "tests", "test_messages", "testing",
+    "tests", "test_messages", "testing", "flow",
   ]);
   for (const k of Object.keys(s)) if (!allowed.has(k)) errors.push(`campo desconocido: ${k}`);
 
@@ -786,6 +814,10 @@ function validateSpec(s) {
     errors.push("temperature va de 0 a 1");
   }
   if (s.channel !== undefined && !isUuid(s.channel)) errors.push("channel debe ser un uuid");
+  if (s.flow !== undefined) {
+    if (typeof s.flow !== "string" || !/\.json$/i.test(s.flow)) errors.push("flow es la ruta a un .json con el lienzo (attractor flow get <agente> > lienzo.json)");
+    else if (!existsSync(resolve(specDir, s.flow))) errors.push(`no existe el archivo ${s.flow}`);
+  }
 
   const kb = s.knowledge_base;
   if (kb && !kb.code && (!kb.name || kb.name.trim().length < 2)) {
@@ -819,8 +851,10 @@ function validateSpec(s) {
     if (t?.expect?.matches) {
       try { new RegExp(t.expect.matches); } catch { errors.push(`tests[${i}]: matches no es una regex válida`); }
     }
-    for (const name of [].concat(t?.expect?.called_tool ?? [])) {
-      if (typeof name !== "string" || !name) errors.push(`tests[${i}]: called_tool es el nombre de una herramienta (o una lista)`);
+    for (const key of ["called_tool", "not_called_tool"]) {
+      for (const name of [].concat(t?.expect?.[key] ?? [])) {
+        if (typeof name !== "string" || !name) errors.push(`tests[${i}]: ${key} es el nombre de una herramienta (o una lista)`);
+      }
     }
     if (t?.new_conversation !== undefined && typeof t.new_conversation !== "boolean") errors.push(`tests[${i}]: new_conversation es true o false`);
     if (t?.pass_threshold !== undefined && !(Number(t.pass_threshold) > 0)) errors.push(`tests[${i}]: pass_threshold es una fracción (0.67) o un número de corridas (2)`);
@@ -829,7 +863,7 @@ function validateSpec(s) {
   if (testing !== undefined) {
     if (!testing || typeof testing !== "object") errors.push("testing debe ser un objeto");
     else {
-      for (const k of Object.keys(testing)) if (!["runs", "pass_threshold", "voice"].includes(k)) errors.push(`testing.${k}: campo desconocido`);
+      for (const k of Object.keys(testing)) if (!["runs", "pass_threshold", "voice", "show_tools"].includes(k)) errors.push(`testing.${k}: campo desconocido`);
       const v = testing.voice;
       if (v !== undefined) {
         const keys = ["enabled", "piper_url", "voice", "speed", "stt_url_env", "language", "out_dir", "strict"];
@@ -841,6 +875,7 @@ function validateSpec(s) {
           if (v.stt_url_env !== undefined && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(v.stt_url_env)) errors.push("testing.voice.stt_url_env es el nombre de una variable de entorno");
         }
       }
+      if (testing.show_tools !== undefined && typeof testing.show_tools !== "boolean") errors.push("testing.show_tools es true o false");
       if (testing.runs !== undefined && !(Number.isInteger(testing.runs) && testing.runs >= 1 && testing.runs <= 10)) errors.push("testing.runs es un entero de 1 a 10");
       if (testing.pass_threshold !== undefined && !(Number(testing.pass_threshold) > 0)) errors.push("testing.pass_threshold es una fracción (0.67) o un número de corridas (2)");
     }
@@ -858,6 +893,13 @@ function normalizeTests(s) {
 }
 
 // ---------------------------------------------------------------- Utilidades
+
+// El lienzo se guarda con la fecha del cambio (el panel también la actualiza).
+let stamped = null;
+function stampFlow(flow) {
+  stamped ??= { ...flow, updatedAt: new Date().toISOString() };
+  return stamped;
+}
 
 function normFields(list) {
   return (Array.isArray(list) ? list : []).map((f) => ({

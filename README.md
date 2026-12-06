@@ -44,7 +44,8 @@ rol con estos permisos:
 | KNOWLEDGE | leer, crear |
 | PROVIDER, MODEL, WORKSPACES | leer |
 | DATA TABLES | leer, crear, editar (solo si la spec usa `data_tables`) |
-| TOOL LOGS | leer (opcional: para verificar `expect.called_tool`) |
+| TOOL LOGS | leer (opcional: `expect.called_tool`/`not_called_tool`, `attractor logs`, `chat --tools` y los timeouts en `doctor`) |
+| CHANNEL | leer (opcional: para `attractor channels`) |
 
 Copia el **client ID** (`atr_…`) y el **client secret** (`atrs_…`). El secret se muestra una
 sola vez.
@@ -113,9 +114,10 @@ que tu editor autocomplete y valide los campos.
 | `data_tables` | Tablas de datos desde `.csv`/`.tsv`/`.xlsx` (`name`, `csv`, `searchable_columns`) o existentes (`code`) |
 | `tools` | Acciones de datos: llamadas HTTP que el agente puede hacer |
 | `integrations` | `google_maps` (`api_key_env`, `region`, `language`, `rate_limit_per_minute`) y `scrape` (`allow_hosts`, `timeout_ms`) |
-| `channel` | Canal donde desplegarlo (uuid). Sin él no se despliega |
-| `tests` | Casos con `expect`: `contains`, `contains_any`, `not_contains`, `matches`, `refuses`, `max_chars`, `called_tool`, `max_seconds`; `new_conversation` por caso |
-| `testing` | `runs`, `pass_threshold` (por defecto 2 de 3) y `voice` (pruebas con Piper) |
+| `channel` | Canal donde desplegarlo (uuid; lo ves con `attractor channels`). Sin él no se despliega |
+| `flow` | Ruta al lienzo (JSON de `attractor flow get`). Se valida y se guarda en `flowData` y `flow_data` |
+| `tests` | Casos con `expect`: `contains`, `contains_any`, `not_contains`, `matches`, `refuses`, `max_chars`, `called_tool`, `not_called_tool`, `max_seconds`; `new_conversation` por caso |
+| `testing` | `runs`, `pass_threshold` (por defecto 2 de 3), `show_tools` y `voice` (pruebas con Piper) |
 
 Todos los campos están descritos en [`agent-spec.schema.json`](agent-spec.schema.json).
 
@@ -127,7 +129,9 @@ minúsculas, y deja que el modelo compare el resto.
 **Integraciones:** se combinan con las que el agente ya tenga (no se borra el disparador HTTP ni
 otras). La key de Google Maps no va en la spec: `api_key_env` es el nombre de la variable de
 entorno (o del `.env` junto a la spec) que la tiene. La CLI valida que empiece por `AIza` y nunca
-la imprime.
+la imprime. Si la variable no está definida y el agente ya tiene key, se deja la que tiene y solo
+se avisa (así puedes publicar un cambio de instrucciones sin la key a mano); falla solo si el
+agente tampoco tiene key.
 
 ```json
 "integrations": {
@@ -151,6 +155,17 @@ attractor list --search stela --json  # filtrar y obtener JSON
 ```
 
 Muestra el nombre, la versión publicada, el código y los canales de cada agente.
+
+Para desplegar un agente necesitas el uuid del canal. Los canales se conectan en el panel; con
+la CLI los ves:
+
+```bash
+attractor channels                    # nombre, proveedor (WHATSAPP, WEBCHAT…), tipo y uuid
+attractor channels --search ventas    # filtrar por nombre
+attractor channels --json
+```
+
+Copia el uuid en `"channel"` de la spec. Requiere el permiso CHANNEL (leer).
 
 ## 5. Aplica
 
@@ -184,9 +199,15 @@ en modo callback, y al terminar lo deja como estaba, salvo que pongas
   una nueva desde ahí.
 - `--runs N` (o `testing.runs`) repite la suite con conversaciones nuevas; un caso pasa si aprueba
   `pass_threshold` de las corridas (por defecto 2 de 3), porque el modelo no responde siempre igual.
-- `expect.called_tool` exige que el agente haya usado esa herramienta. El disparador no devuelve
-  trazas: la CLI lo comprueba en los logs de herramientas (permiso TOOL LOGS). Sin ese permiso el
-  caso queda «no verificable» (aviso, no falla).
+- `expect.called_tool` exige que el agente haya usado esa herramienta y `expect.not_called_tool`
+  que **no** la haya usado en ese turno (p. ej. `bloquear_tarjeta` antes de que el cliente
+  confirme). El disparador no devuelve trazas: la CLI lo comprueba en los logs de herramientas
+  (permiso TOOL LOGS). Sin ese permiso el caso queda «no verificable» (aviso, no falla).
+- **Agente con lienzo:** las pruebas van al agente raíz y las herramientas de los subflows se
+  registran con el raíz, así que `called_tool`/`not_called_tool` en las pruebas del raíz ven lo
+  que hizo cada especialista dentro del lienzo. Con `flow` en la spec (o
+  `"testing": { "show_tools": true }`) cada turno muestra sus herramientas y el handoff. Prueba el
+  comportamiento en el raíz: un especialista se comporta distinto dentro del lienzo que suelto.
 
 ### Pruebas por voz con Piper
 
@@ -219,6 +240,14 @@ tabla exista y esté enlazada, las integraciones (si el agente tiene key de Maps
 está definida y es válida, los dominios de scraping) y si hay cambios sin publicar. No imprime
 secretos: de keys y tokens solo dice el largo. Sale con `1` si hay algo que corregir.
 
+También revisa:
+- **Que la URL de cada acción responda a tiempo**: la prueba desde tu máquina con `HEAD` (no
+  ejecuta la acción) y el `timeout` de la acción, y mira en los logs de la plataforma de los
+  últimos 7 días cuántas llamadas dieron timeout. Un host puede responder desde tu Mac y no desde
+  la plataforma (`mcp_call_error: timed out`): eso sale como error.
+- **El lienzo** (el de `flow` o el que tenga el agente): rutas, aristas y que cada nombre de
+  `allowedTools` exista en el especialista del subflow.
+
 ### De dónde salen las credenciales
 
 1. Con `--profile <nombre>`, ese perfil.
@@ -233,6 +262,38 @@ En CI, sin consola interactiva:
 ATTRACTOR_CLIENT_SECRET=... attractor login --url https://attractoragents.com --client-id atr_... --profile ci
 # o directamente las variables ATTRACTOR_* y: attractor apply spec.json
 ```
+
+## 7. Lienzo, conversación y registros
+
+```bash
+attractor flow get "Mi agente" > lienzo.json      # o --out lienzo.json
+attractor flow check lienzo.json                  # valida sin escribir
+attractor flow apply lienzo.json --dry-run        # qué nodos y aristas cambian
+attractor flow apply lienzo.json                  # guarda flowData y flow_data iguales y publica
+```
+
+`flow get` agrega `"agent"` al JSON para que `flow apply` sepa a qué agente va (o pásalo como
+segundo argumento). `flow check` y `flow apply` comprueban que cada nombre en `allowedTools` de un
+subflow sea una acción de datos del especialista (`agentId`) o una herramienta de la plataforma
+que tenga activa (`query_data_table` con tablas, `search_knowledge` con KB, las de Maps con key).
+Un nombre que no existe da «La herramienta 'X' no está disponible en este agente» en ejecución y
+no deja rastro en los registros. `--no-publish` guarda sin publicar; `--force` aplica con errores.
+
+```bash
+attractor chat "Mi agente" --tools                # conversa por turnos, mismo user_id
+attractor chat "Mi agente" --message "Hola"       # un solo turno
+attractor logs "Mi agente" --since 2h --errors    # registros de herramientas
+```
+
+`chat` usa el disparador HTTP (versión publicada), lo enciende si hace falta y lo deja como
+estaba al salir. Cada turno muestra `status`, `handoff`, la conversación y la respuesta; con
+`--tools`, las herramientas del turno con argumentos, errores y duración. `/nuevo` empieza otra
+conversación y `/salir` (o Ctrl+D) termina. También lee líneas por tubería:
+`printf "hola\nsí" | attractor chat "Mi agente"`.
+
+`logs` lee `GET /api/tool-logs` (permiso TOOL LOGS): `--since` acepta `30m`, `2h`, `1d` o una
+fecha ISO; `--tool`, `--errors`, `--limit` y `--json` filtran. Ojo: lo que hace un especialista
+dentro de un lienzo se registra con el agente **raíz**, no con el especialista.
 
 ## Usarlo con Claude
 
@@ -283,7 +344,8 @@ Ver [`platform-usage.md`](skills/ai-agent-builder/references/platform-usage.md).
 ## Qué no cubre todavía
 
 Se configura en el panel:
-- agentes de voz en telefonía, salientes o con flujo guiado;
+- agentes de voz en telefonía o salientes;
+- el `design_mode` del prompt (para que el agente use el lienzo debe estar en «hybrid» o «flow»);
 - perfiles de autenticación de las acciones de datos. Créalos en el panel y referéncialos con
   `auth_profile`;
 - integraciones distintas de Google Maps y Web scraping (SMTP, Google Sheets, Slack, base de

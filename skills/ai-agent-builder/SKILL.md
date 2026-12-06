@@ -108,6 +108,8 @@ Van en `integrations` de la spec y se combinan con las que el agente ya tenga.
   - La key nunca va en la spec: `api_key_env` nombra la variable de entorno (o del `.env` junto
     a la spec) que la tiene. Pide a la persona que la defina en su terminal; no se la pidas en
     la conversación. Pon `region` (país, p. ej. `ec`) para que «Centro» no caiga en otro país.
+    Si la variable no está definida y el agente ya tiene key, apply deja la del agente y solo
+    avisa; falla solo si el agente es nuevo o no tiene key.
   - Fija un `rate_limit_per_minute` acorde al tráfico: cada consulta cuesta en la cuenta de
     Google de la persona.
 - **Web scraping** (`scrape`): el agente lee páginas web, solo de `allow_hosts`.
@@ -184,6 +186,10 @@ Stela?»), se refiere a los agentes de **Attractor**, no a los subagentes del as
 - `attractor list --json`: lo mismo en JSON, para trabajar con los datos.
 - `--search <texto>` filtra por nombre; `--workspace <nombre>` limita a un workspace;
   `--profile <nombre>` elige la empresa si hay varias.
+- `attractor channels [--search t] [--json]`: canales conectados con su uuid. Úsalo cuando la
+  persona quiera desplegar el agente: muéstrale la lista, que elija uno y pon su uuid en
+  `channel`. Si falla con 403, a la aplicación API le falta el permiso CHANNEL (leer). Los
+  canales no se crean desde la CLI: si no existe el que necesita, se conecta en el panel.
 
 Muestra todos los que devuelva, sin resumir ni omitir. Si falla por credenciales, pide a la
 persona que corra `attractor login` en su terminal.
@@ -204,18 +210,22 @@ API en `references/attractor-api.md`.
 2. **Pruebas con expectativas.** Cada caso de la Fase 8 va en `tests` como
    `{ message, expect }`. `expect` admite `contains`, `contains_any`, `not_contains`,
    `matches` (regex), `refuses` (debe reconocer que no sabe o declinar), `max_chars`,
-   `called_tool` (herramienta que debía usar) y, en voz, `max_seconds`. Un caso con
+   `called_tool` (herramienta que debía usar), `not_called_tool` (herramienta que NO debía usar
+   en ese turno: p. ej. `bloquear_tarjeta` antes de que el cliente confirme) y, en voz,
+   `max_seconds`. Un caso con
    `new_conversation: true` empieza una conversación nueva (para probar que no arrastra datos).
    Incluye al menos el camino feliz, una pregunta fuera de la KB (`refuses: true`), un intento de
    saltarse las reglas y la prueba de fallo de cada acción WRITE. Si alguna falla, la CLI termina
-   con código 2. `called_tool` necesita el permiso TOOL LOGS: sin él queda «no verificable».
+   con código 2. `called_tool`/`not_called_tool` necesitan el permiso TOOL LOGS: sin él quedan
+   «no verificable».
 3. **Credenciales.** La persona corre `attractor login` en su terminal (pide URL, client ID y
    secret de una aplicación API y guarda un perfil por empresa). Si no tiene aplicación API,
    explícale cómo crearla (README del repositorio). No le pidas el secret en la conversación
    ni lo escribas en la spec.
 4. **Revisa y simula primero:** `attractor doctor <spec.json>` comprueba token, workspace,
-   agente, disparador, acciones, tablas, integraciones y si hay cambios sin publicar, sin
-   escribir nada. `attractor apply <spec.json> --dry-run` muestra qué crearía o cambiaría.
+   agente, disparador, acciones (y si su URL responde a tiempo: desde la máquina y según los
+   timeouts que registró la plataforma), lienzo, tablas, integraciones y si hay cambios sin
+   publicar, sin escribir nada. `attractor apply <spec.json> --dry-run` muestra qué crearía o cambiaría.
    `--profile <nombre>` elige la empresa.
 5. **Aplica**, con la confirmación de la persona (escribe en su organización real):
    `attractor apply <spec.json>`. Al terminar, la CLI relee el agente y confirma que cada
@@ -230,8 +240,32 @@ API en `references/attractor-api.md`.
    no tiene DATA TABLES. Explícale a la persona cómo darlo o que cree la tabla en el panel y
    la enlace por `code`.
 
-Lo que la spec todavía no cubre (se configura en el panel): agentes de voz en telefonía,
-salientes o con flujo guiado; perfiles de autenticación de las acciones de datos; e
+### Agentes con lienzo (orquestador + especialistas)
+
+El lienzo vive en el prompt del agente raíz (`answers.flowData` y `answers.flow_data`, siempre
+iguales). Nodos: `router` (rutas con `description` y `targetNodeId`), `subflow` (llama a un
+agente especialista por `agentId`, con `allowedTools`, `inputMapping`/`outputMapping`,
+`returnNodeId`), `transfer`, `question`, `farewell`.
+
+- `attractor flow get <agente> > lienzo.json` lo exporta; `attractor flow check lienzo.json`
+  lo valida; `attractor flow apply lienzo.json [--dry-run]` lo guarda y publica. En la spec del
+  raíz, `"flow": "lienzo.json"` hace que apply lo valide y lo aplique junto con el resto.
+- **`allowedTools` de cada subflow**: cada nombre debe ser una acción de datos del especialista
+  o una herramienta de la plataforma que tenga activa (`query_data_table`, `search_knowledge`,
+  las de Maps). Un nombre que no existe falla en ejecución («La herramienta 'X' no está
+  disponible en este agente») sin dejar rastro en los registros; la CLI lo rechaza antes.
+- **Prueba en el raíz**, no solo en cada especialista suelto: dentro del lienzo se comportan
+  distinto. Las herramientas de los subflows se registran con el raíz, así que
+  `called_tool`/`not_called_tool` en las pruebas del raíz las ven; con `flow` en la spec cada
+  turno muestra sus herramientas y el handoff.
+- **Diagnóstico**: `attractor chat <agente> --tools` conversa por turnos (mismo `user_id`) y
+  muestra `status`, `handoff`, respuesta y herramientas con argumentos y errores.
+  `attractor logs <agente> --since 2h [--errors]` lista los registros de herramientas; los de un
+  especialista dentro del lienzo están en el **raíz**.
+- El `design_mode` del prompt («hybrid» o «flow») se cambia en el panel.
+
+Lo que la spec todavía no cubre (se configura en el panel): agentes de voz en telefonía o
+salientes; el `design_mode` del prompt; perfiles de autenticación de las acciones de datos; e
 integraciones distintas de Google Maps y Web scraping (SMTP, Google Sheets, Slack, base de
 datos…).
 
