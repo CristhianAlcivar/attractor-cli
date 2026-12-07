@@ -258,6 +258,13 @@ iguales). Nodos: `router` (rutas con `description` y `targetNodeId`; `fallbackRo
   key, `search_knowledge` con KB, `registrar_callback` con callbacks, `recall_customer` con la
   memoria…). Un nombre que no tiene se descarta sin avisar; la CLI lo rechaza antes.
   `allowedTools` vacío = el especialista no recibe ninguna herramienta.
+- **Copia de instrucciones en el nodo** (`agent.instructions`): tras cambiar un especialista,
+  `attractor flow apply lienzo.json --refresh-agents`; si no, el editor puede escribir la copia
+  vieja sobre el especialista. `flow check` avisa cuando difieren.
+- **Confirmaciones**: no pongas en `requiresApproval` una herramienta cuya confirmación pide el
+  propio especialista: sin un nodo `approval` que la conceda nunca se ejecuta (`flow check` lo
+  marca como error). Prueba las acciones que piden «sí» con dos turnos y `called_tool` en el
+  segundo.
 - **Prueba en el raíz**, no solo en cada especialista suelto: dentro del lienzo se comportan
   distinto. La CLI busca las herramientas en los registros del raíz y de sus especialistas, así
   que `called_tool`/`not_called_tool` en las pruebas del raíz las ven; con `flow` en la spec
@@ -265,7 +272,9 @@ iguales). Nodos: `router` (rutas con `description` y `targetNodeId`; `fallbackRo
 - **Diagnóstico**: `attractor chat <agente> --tools` conversa por turnos (mismo `user_id`) y
   muestra `status`, `handoff`, respuesta y herramientas con argumentos y errores.
   `attractor logs <agente> --since 2h [--errors]` lista los registros del agente y de los
-  especialistas de su lienzo.
+  especialistas de su lienzo. Si un trabajador responde «Tuve un problema técnico…»,
+  `attractor trace <conversación> --errors` (o `chat --trace`) muestra el motivo técnico; requiere
+  ANALYTICS en el rol de la aplicación API.
 
 ### Memoria y ajustes del agente
 

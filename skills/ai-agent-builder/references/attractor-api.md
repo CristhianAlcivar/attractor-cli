@@ -159,6 +159,8 @@ nombra y termina con código 2.
   Encenderlo o apagarlo no requiere publicar. El script lo enciende si está apagado, sin token o
   en modo `callback` (ahí la respuesta no vuelve en la llamada), y al terminar lo deja como
   estaba: apagado salvo `http_trigger.keep: true`, o en su modo anterior si ya estaba encendido.
+  `http_trigger.keep: false` lo apaga al terminar aunque no haya pruebas. Justo después de un
+  PUT, el GET del servicio puede devolver todavía el disparador anterior: releer con espera.
 - **Respuesta del disparador**: `data = { conversation_id, user_id, reply: { text, components,
   finish }, handoff: { requested, reason? }, status: "answered" | "human_in_charge" | "error" }`.
   `reason` = `component:transfer`, `component:transfer (<razón>)`, `marker:asesor` o `flag:agent`.
@@ -240,7 +242,24 @@ nombra y termina con código 2.
   context}` (en vivo), `messaging_idle_followup_enabled|_hours (1–168)|_message` (WhatsApp y
   Telegram), `humanized_chat` (WhatsApp), `hide_ids_from_ai`, `trace_enabled`, `secure_flows`.
   Los booleanos que no se reenvían quedan en `false`.
-- El bloque `agent` de los nodos del lienzo es un borrador del editor: ningún runtime lo lee.
+- El bloque `agent` de los nodos subflow es una COPIA del especialista (instrucciones, modelo,
+  callbacks…). agents-ai no la lee (usa el prompt del especialista, con caché de 60 s), pero el
+  editor solo la rellena si está vacía, la usa su simulador y, al guardar el nodo, la escribe
+  sobre el especialista (`updateEssentialWorker`). Tras cambiar un especialista hay que
+  refrescarla: `attractor flow apply --refresh-agents`. Su `memory` no la lee nadie.
+- **`subflow.requiresApproval`**: esas herramientas se le quitan al trabajador (`gate_tools`)
+  hasta que un nodo `approval` con ellas en `approval.tools` las conceda en la misma ejecución.
+  El editor marca así por defecto toda acción con `permission` distinto de READ (las acciones
+  tienen `permission`: READ | WRITE | DELETE | EXTERNAL_ACTION). Sin requiresApproval, la regla
+  16 del prompt del trabajador le pide proponer la acción, cerrar el turno con `needs_input` y
+  ejecutarla cuando `lastUserMessage` la confirme; el siguiente turno va directo al mismo
+  trabajador.
+- **Traza de la conversación**: `GET /api/analytics/:conversationId/events` (módulo ANALYTICS)
+  → `{ events: [{ id, kind: router|worker|tool|transfer|validation|decision|handoff, name,
+  status, startedAt, durationMs, metadata }] }`. Un trabajador que falla («Tuve un problema
+  técnico…») deja un evento `validation` con `status: "failed"`, `metadata.errorCode` y el
+  motivo técnico en `metadata.reason`. Args y salidas solo con `trace_enabled`. La respuesta
+  del disparador no trae el error.
 - **Timeouts desde la plataforma**: una URL que responde desde la máquina local puede dar
   `mcp_call_error: timed out` o `timeout of 30000ms exceeded` desde la plataforma (p. ej.
   postman-echo.com). `attractor doctor` cruza la prueba local con esos registros.

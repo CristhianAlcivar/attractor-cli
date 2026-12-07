@@ -796,6 +796,17 @@ async function main() {
     }
   }
 
+  // keep: false explícito = el disparador queda apagado al terminar, haya pruebas o no y aunque ya
+  // estuviera encendido antes. Sin keep, se deja como estaba.
+  if (spec.http_trigger?.keep === false && serviceCode && serviceCode !== NEW) {
+    const fresh = await readService(api, serviceCode);
+    const current = fresh.integrations?.http_trigger;
+    if (current?.enabled) {
+      await mutate("Disparador HTTP: apagar (http_trigger.keep: false)",
+        () => putService(fresh, { integrations: { http_trigger: { ...current, enabled: false } } }));
+    }
+  }
+
   log("\nListo.");
   log(`  Agente: ${serviceCode}`);
   log(`  Probar: ${BASE}/agents/${serviceCode}/playground`);

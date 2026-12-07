@@ -45,6 +45,7 @@ rol con estos permisos:
 | PROVIDER, MODEL, WORKSPACES | leer |
 | DATA TABLES | leer, crear, editar (solo si la spec usa `data_tables`) |
 | TOOL LOGS | leer (opcional: `expect.called_tool`/`not_called_tool`, `attractor logs`, `chat --tools` y los timeouts en `doctor`) |
+| ANALYTICS | leer (opcional: `attractor trace` y `chat --trace`, el motivo técnico cuando falla un trabajador del lienzo) |
 | CHANNEL | leer (opcional: para `attractor channels`) |
 
 Copia el **client ID** (`atr_…`) y el **client secret** (`atrs_…`). El secret se muestra una
@@ -218,8 +219,11 @@ CLI espera unos 2 s, relee y solo falla si lo guardado no coincide con lo enviad
 ### Pruebas
 
 Las pruebas usan el disparador HTTP del agente: la CLI lo enciende si está apagado, sin token o
-en modo callback, y al terminar lo deja como estaba, salvo que pongas
-`"http_trigger": { "keep": true }`.
+en modo callback, y al terminar lo deja como estaba. `"http_trigger": { "keep": true }` lo deja
+encendido; `"keep": false` lo apaga al terminar `apply`, haya pruebas o no y aunque ya estuviera
+encendido. `attractor trigger <agente>` muestra su estado y `attractor trigger <agente> off` lo
+apaga (relee hasta verlo apagado: justo después de guardar, la API puede devolver el valor
+anterior).
 
 - Los casos de una corrida comparten conversación. `"new_conversation": true` en un caso empieza
   una nueva desde ahí.
@@ -309,16 +313,34 @@ puede usarlo. La estructura (rutas, `fallbackRoute`, `workerName`, aristas, cicl
 propia plataforma con `POST /api/prompt/flows/validate`. `--no-publish` guarda sin publicar;
 `--force` aplica con errores.
 
+Además, `flow check` avisa de tres casos que la plataforma no revisa:
+
+- **Copia de instrucciones vieja**: cada subflow guarda en `agent.instructions` una copia de las
+  instrucciones de su especialista. La ejecución usa las del especialista, pero el editor muestra
+  la copia y, si alguien guarda el nodo, la escribe sobre el especialista. Después de cambiar un
+  especialista, `attractor flow apply lienzo.json --refresh-agents` copia sus instrucciones al
+  lienzo (y al archivo).
+- **`requiresApproval` sin nodo Aprobación**: esas herramientas se le quitan al trabajador hasta
+  que un nodo `approval` con esa herramienta en `approval.tools` las conceda. Un «sí» dicho al
+  especialista no las concede, así que la herramienta nunca corre. Es error.
+- **Escritura con confirmación**: si un subflow tiene una herramienta que escribe (acción con
+  `permission` WRITE, DELETE o EXTERNAL_ACTION, o `upsert_data_table_row`) y su especialista pide
+  confirmación, la pregunta cierra el turno y la herramienta corre en el turno del «sí».
+  Pruébalo con dos turnos seguidos y `expect.called_tool` en el segundo.
+
 ```bash
 attractor chat "Mi agente" --tools                # conversa por turnos, mismo user_id
 attractor chat "Mi agente" --message "Hola"       # un solo turno
 attractor logs "Mi agente" --since 2h --errors    # registros de herramientas
+attractor trace <conversación> --errors           # por qué falló un trabajador del lienzo
 ```
 
 `chat` usa el disparador HTTP (versión publicada), lo enciende si hace falta y lo deja como
 estaba al salir. Cada turno muestra `status`, si pidió pasar a una persona (`handoff`), la
 conversación y la respuesta; con
-`--tools`, las herramientas del turno con argumentos, errores y duración. `/nuevo` empieza otra
+`--tools`, las herramientas del turno con argumentos, errores y duración, y con `--trace` la traza
+del turno (router, trabajadores, herramientas). Si la respuesta es la genérica de fallo («Tuve un
+problema técnico…»), muestra sin pedirlo el motivo técnico. `/nuevo` empieza otra
 conversación y `/salir` (o Ctrl+D) termina. También lee líneas por tubería:
 `printf "hola\nsí" | attractor chat "Mi agente"`.
 
@@ -328,6 +350,12 @@ registros de sus especialistas y marca de qué agente es cada uno (`--solo-raiz`
 en producción lo que hace un subflow queda con el raíz, pero el código de la plataforma lo llama
 con el especialista, así que la CLI consulta los dos. La memoria del cliente
 (`recall_customer`/`remember_customer`) no deja registros.
+
+`trace` lee la traza que el panel muestra en el detalle de la conversación
+(`GET /api/analytics/<conversación>/events`, permiso ANALYTICS de lectura en el rol). Cuando un
+trabajador falla, su evento trae el motivo técnico (`errorCode` y mensaje); los argumentos y
+salidas solo aparecen si el agente tiene `trace_enabled`. El id de la conversación sale en
+`chat` como `conv:`.
 
 ## Usarlo con Claude
 

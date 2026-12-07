@@ -143,3 +143,76 @@ test("sameFlow ignora updatedAt; diffFlow nombra lo que cambia", () => {
   assert.ok(d.some((x) => x.startsWith("- nodo n3")));
   assert.ok(d.includes("+ arista e9 (n1 → n1)"));
 });
+
+// ---- copias de instrucciones, requiresApproval y escritura con confirmación
+
+const fakeTools = (over = {}) => async () => ({
+  name: "BN · Emergencias",
+  tools: new Set(["bloquear_tarjeta", "query_data_table"]),
+  permissions: new Map([["bloquear_tarjeta", "WRITE"]]),
+  instructions: "Pide la cédula. Antes de bloquear, pide confirmación al cliente.",
+  ...over,
+});
+const sub = (extra = {}, agent) => ({
+  version: 2,
+  nodes: [{ id: "n2", type: "subflow", label: "Emergencias", ...(agent ? { agent } : {}), subflow: {
+    agentId: "esp-1", workerName: "emergencias", allowedTools: ["bloquear_tarjeta"], ...extra,
+  } }],
+  edges: [],
+});
+
+test("copia de instrucciones: avisa si el nodo tiene una distinta a la del especialista", async () => {
+  const { api } = client({});
+  const viejo = await validateFlow(api, sub({}, { instructions: "texto viejo" }), { readTools: fakeTools(), platform: false });
+  assert.ok(viejo.warnings.some((w) => /copia de instrucciones del nodo .* --refresh-agents/.test(w)));
+  assert.equal(viejo.subflows[0].stale, true);
+  const igual = await validateFlow(api, sub({}, { instructions: "Pide la cédula. Antes de bloquear, pide confirmación al cliente.\n" }), { readTools: fakeTools(), platform: false });
+  assert.ok(!igual.warnings.some((w) => /copia de instrucciones/.test(w)), "espacios al final no cuentan");
+  const sinCopia = await validateFlow(api, sub(), { readTools: fakeTools(), platform: false });
+  assert.ok(!sinCopia.warnings.some((w) => /copia de instrucciones/.test(w)));
+});
+
+test("refreshAgentCopies copia las instrucciones del especialista solo donde difieren", async () => {
+  const { refreshAgentCopies } = await import("../lib/flow.mjs");
+  const flow = sub({}, { instructions: "texto viejo", model: "m1" });
+  const r = await refreshAgentCopies(flow, fakeTools());
+  assert.equal(r.refreshed.length, 1);
+  assert.equal(r.flow.nodes[0].agent.instructions, "Pide la cédula. Antes de bloquear, pide confirmación al cliente.");
+  assert.equal(r.flow.nodes[0].agent.model, "m1", "el resto de la copia queda igual");
+  assert.equal(flow.nodes[0].agent.instructions, "texto viejo", "no muta el original");
+  const again = await refreshAgentCopies(r.flow, fakeTools());
+  assert.equal(again.refreshed.length, 0);
+  const none = await refreshAgentCopies(sub(), fakeTools());
+  assert.equal(none.flow.nodes[0].agent, undefined, "sin copia no se crea una");
+});
+
+test("requiresApproval sin nodo approval que la conceda es error; con él, no", async () => {
+  const { api } = client({});
+  const r = await validateFlow(api, sub({ requiresApproval: ["bloquear_tarjeta"] }), { readTools: fakeTools(), platform: false });
+  assert.ok(r.errors.some((e) => /«bloquear_tarjeta» está en requiresApproval y ningún nodo approval la concede/.test(e)));
+  const flow = sub({ requiresApproval: ["bloquear_tarjeta"] });
+  flow.nodes.push({ id: "a1", type: "approval", approval: { tools: ["bloquear_tarjeta"] } });
+  const ok = await validateFlow(api, flow, { readTools: fakeTools(), platform: false });
+  assert.ok(!ok.errors.some((e) => /requiresApproval/.test(e)));
+});
+
+test("escritura + especialista que pide confirmación: avisa del turno del «sí»", async () => {
+  const { api } = client({});
+  const r = await validateFlow(api, sub(), { readTools: fakeTools(), platform: false });
+  assert.ok(r.warnings.some((w) => /pide confirmación antes de usar bloquear_tarjeta \(WRITE\)/.test(w)));
+  const lectura = await validateFlow(api, sub(), { readTools: fakeTools({ permissions: new Map([["bloquear_tarjeta", "READ"]]) }), platform: false });
+  assert.ok(!lectura.warnings.some((w) => /pide confirmación/.test(w)));
+  const sinConfirmar = await validateFlow(api, sub(), { readTools: fakeTools({ instructions: "Bloquea la tarjeta." }), platform: false });
+  assert.ok(!sinConfirmar.warnings.some((w) => /pide confirmación/.test(w)));
+});
+
+test("agentTools: lee el permiso de la acción y las instrucciones del especialista", async () => {
+  const { agentTools } = await import("../lib/flow.mjs");
+  const routes = specialist({ answers: { instructions: "Confirma antes de bloquear." } });
+  routes["GET /api/prompt/p2"] = () => ({ code: "p2", dataactions: [{ code: "da1", name: "bloquear tarjeta" }], answers: { instructions: "Confirma antes de bloquear." } });
+  routes["GET /api/data-action/da1"] = () => ({ code: "da1", name: "bloquear tarjeta", permission: "WRITE" });
+  const { api } = client(routes);
+  const a = await agentTools(api, "esp-1");
+  assert.equal(a.permissions.get("bloquear_tarjeta"), "WRITE");
+  assert.equal(a.instructions, "Confirma antes de bloquear.");
+});

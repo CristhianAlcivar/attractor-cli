@@ -15,9 +15,11 @@
 //   attractor channels [--search t] [--json] [--profile p]   Lista los canales con su uuid (para `channel`)
 //   attractor flow get <agente> [--out lienzo.json]          Lienzo del agente (answers.flowData)
 //   attractor flow check <lienzo.json> [<agente>]            Valida el lienzo y los allowedTools de cada subflow
-//   attractor flow apply <lienzo.json> [<agente>] [--dry-run] [--no-publish] [--force]
-//   attractor chat <agente> [--user id] [--message m] [--tools]   Conversa por turnos por el disparador
+//   attractor flow apply <lienzo.json> [<agente>] [--dry-run] [--no-publish] [--force] [--refresh-agents]
+//   attractor chat <agente> [--user id] [--message m] [--tools] [--trace]   Conversa por turnos por el disparador
 //   attractor logs <agente> [--since 30m|2h|ISO] [--tool t] [--errors] [--limit N] [--json] [--solo-raiz]
+//   attractor trace <conversación> [--json] [--errors]       Traza de una conversación (por qué falló un trabajador)
+//   attractor trigger <agente> [status|off]                  Estado del disparador HTTP, o apagarlo
 //
 // Sin dependencias: Node 18+.
 
@@ -32,8 +34,11 @@ import {
   applyProfileToEnv,
 } from "./profiles.mjs";
 import { listChannels, readAgent } from "./lib/api.mjs";
-import { cleanFlow, diffFlow, flowOf, orchestrates, sameFlow, saveFlow, specialistCodes, validateFlow } from "./lib/flow.mjs";
-import { connectClient, ensureTrigger, findAgent } from "./lib/session.mjs";
+import {
+  agentTools, cleanFlow, diffFlow, flowOf, orchestrates, refreshAgentCopies, sameFlow, saveFlow, specialistCodes, validateFlow,
+} from "./lib/flow.mjs";
+import { connectClient, disableTrigger, ensureTrigger, findAgent } from "./lib/session.mjs";
+import { TECHNICAL_FAILURE_RE, eventsSince, fetchTrace, formatTraceEvent, isFailure } from "./lib/trace.mjs";
 import { describeHandoff, triggerTurn } from "./lib/trigger.mjs";
 import { fetchToolLogs, formatToolLog, parseSince } from "./lib/toollogs.mjs";
 
@@ -50,7 +55,7 @@ const flag = (name) => {
 const VALUE_FLAGS = /^--(profile|url|client-id|search|workspace|runs|out|user|message|since|limit|tool)$/;
 const positional = () => rest.filter((a, i) => !a.startsWith("--") && !(i > 0 && VALUE_FLAGS.test(rest[i - 1])));
 
-const commands = { login, profiles, use, whoami, logout, apply, doctor, init, list, agents: list, channels, flow, chat, logs, help };
+const commands = { login, profiles, use, whoami, logout, apply, doctor, init, list, agents: list, channels, flow, chat, logs, trace, trigger, help };
 const run = commands[cmd] || help;
 run().catch((err) => {
   console.error(`✗ ${err.message}`);
@@ -308,7 +313,7 @@ async function flow() {
   if (sub === "get") return flowGet(args[0]);
   if (sub === "check") return flowCheck(args[0], args[1]);
   if (sub === "apply") return flowApply(args[0], args[1]);
-  throw new Error("Uso: attractor flow get <agente> [--out lienzo.json] | flow check <lienzo.json> [<agente>] | flow apply <lienzo.json> [<agente>] [--dry-run] [--no-publish] [--force]");
+  throw new Error("Uso: attractor flow get <agente> [--out lienzo.json] | flow check <lienzo.json> [<agente>] | flow apply <lienzo.json> [<agente>] [--dry-run] [--no-publish] [--force] [--refresh-agents]");
 }
 
 async function flowGet(agentName) {
@@ -369,7 +374,7 @@ async function flowCheck(file, agentName) {
 }
 
 async function flowApply(file, agentName) {
-  const { raw, flow: f } = readFlowFile(file);
+  const { raw, flow: original } = readFlowFile(file);
   const name = agentName || raw.agent;
   if (!name) throw new Error("¿A qué agente? Pásalo como argumento o deja el campo \"agent\" que pone flow get.");
   const dry = rest.includes("--dry-run");
@@ -377,7 +382,27 @@ async function flowApply(file, agentName) {
   const service = await findAgent(api, name);
   console.log(`· Agente: ${service.name} (${service.code})`);
 
-  const check = await validateFlow(api, f, { rootCode: service.code });
+  // Una sola lectura por especialista para revisar y para refrescar las copias.
+  const cache = new Map();
+  const readTools = (code) => {
+    if (!cache.has(code)) cache.set(code, agentTools(api, code));
+    return cache.get(code);
+  };
+  let f = original;
+  if (rest.includes("--refresh-agents")) {
+    const r = await refreshAgentCopies(original, readTools);
+    f = r.flow;
+    console.log(r.refreshed.length
+      ? `· Instrucciones copiadas de su especialista (node.agent.instructions):\n    ${r.refreshed.join("\n    ")}`
+      : "· Las copias de instrucciones de los subflujos ya coinciden con sus especialistas");
+    // El archivo local también: si no, el próximo flow apply devolvería las copias viejas.
+    if (r.refreshed.length && !dry) {
+      writeFileSync(file, JSON.stringify(raw.agent ? { agent: raw.agent, ...f } : f, null, 2) + "\n");
+      console.log(`· ${file} actualizado`);
+    }
+  }
+
+  const check = await validateFlow(api, f, { rootCode: service.code, readTools });
   report(check);
   if (check.errors.length) {
     if (!rest.includes("--force")) throw new Error(`El lienzo tiene ${check.errors.length} error(es); corrígelos (o --force para aplicarlo igual).`);
@@ -406,10 +431,12 @@ async function flowApply(file, agentName) {
 // attractor chat <agente>: un turno por línea, misma conversación (mismo user_id).
 async function chat() {
   const [name] = positional();
-  if (!name) throw new Error("Uso: attractor chat <agente> [--user id] [--message m] [--tools]");
+  if (!name) throw new Error("Uso: attractor chat <agente> [--user id] [--message m] [--tools] [--trace]");
   const { api, base } = await session();
   const service = await findAgent(api, name);
   const showTools = rest.includes("--tools");
+  const showTrace = rest.includes("--trace");
+  let traceDenied = false;
   const { codes, names } = showTools ? await withSpecialists(api, service) : { codes: [service.code], names: new Map() };
   const newUser = () => `chat-${randomBytes(4).toString("hex")}`;
   let userId = flag("user") || newUser();
@@ -439,6 +466,23 @@ async function chat() {
         const mine = rows.filter((x) => !r.conversationId || !x.conversationId || x.conversationId === r.conversationId);
         if (!mine.length) console.log("  herramientas: ninguna");
         for (const x of mine) console.log("  " + formatToolLog(x, { agent: names.get(x.serviceCode) }).replace(/\n/g, "\n  "));
+      }
+    }
+    // Traza del turno: con --trace siempre; sin él, solo los fallos cuando la respuesta es la
+    // genérica de error («Tuve un problema técnico…»).
+    const failedTurn = r.status === "error" || TECHNICAL_FAILURE_RE.test(r.reply ?? "");
+    if (r.conversationId && !traceDenied && (showTrace || failedTurn)) {
+      if (!showTools) await new Promise((ok) => setTimeout(ok, 1500)); // los eventos llegan con retraso
+      try {
+        const events = eventsSince(await fetchTrace(api, r.conversationId), r.startedAt);
+        const shown = showTrace ? events : events.filter(isFailure);
+        if (showTrace && !shown.length) console.log("  traza: sin eventos");
+        if (!showTrace && shown.length) console.log("  por qué falló:");
+        for (const e of shown) console.log("  " + formatTraceEvent(e, { width: (process.stdout.columns || 160) - 6 }).replace(/\n/g, "\n  "));
+        if (!showTrace && !shown.length) console.log(`  (la traza no trae el motivo; prueba attractor trace ${r.conversationId})`);
+      } catch (e) {
+        traceDenied = e.status === 403;
+        console.log(`  (traza: ${e.message})`);
       }
     }
   };
@@ -504,6 +548,39 @@ async function withSpecialists(api, service) {
   return { codes: [service.code, ...specialistCodes(flowOf(prompt))].filter((c, i, a) => a.indexOf(c) === i), names };
 }
 
+// attractor trace <conversación>: eventos que el panel muestra en el detalle de la conversación.
+async function trace() {
+  const [conv] = positional();
+  if (!conv) throw new Error("Uso: attractor trace <conversación> [--json] [--errors]  (el id sale en attractor chat como «conv:»)");
+  const { api } = await session();
+  const all = await fetchTrace(api, conv);
+  const events = rest.includes("--errors") ? all.filter(isFailure) : all;
+  if (rest.includes("--json")) return console.log(JSON.stringify(events, null, 2));
+  const failed = all.filter(isFailure).length;
+  console.log(`${all.length} evento(s) en la conversación ${conv}${failed ? ` · ${failed} con fallo` : ""}`);
+  for (const e of events) console.log(formatTraceEvent(e, { width: (process.stdout.columns || 160) - 4 }));
+  if (!all.length) console.log("Sin eventos: la conversación no existe en este workspace o el agente no orquesta.");
+}
+
+// attractor trigger <agente> [status|off]: estado del disparador HTTP, o apagarlo (con relectura).
+async function trigger() {
+  const [name, action = "status"] = positional();
+  if (!name || !["status", "off"].includes(action)) throw new Error("Uso: attractor trigger <agente> [status|off]");
+  const { api, base } = await session();
+  const service = await findAgent(api, name);
+  const show = (t) => {
+    const token = t?.token ? `token de ${String(t.token).length} caracteres` : "sin token";
+    console.log(`${t?.enabled ? "● encendido" : "○ apagado"} · «${service.name}» · ${t?.response_mode || "sync"} · ${token}`);
+    if (t?.enabled) console.log(`  POST ${base}/api/agents/${service.code}/trigger`);
+  };
+  if (action === "status") return show(service.integrations?.http_trigger);
+  const changed = await disableTrigger(api, service);
+  if (!changed) return show(service.integrations?.http_trigger);
+  // disableTrigger ya releyó (con espera) hasta verlo apagado.
+  const fresh = await findAgent(api, service.code);
+  show(fresh.integrations?.http_trigger);
+}
+
 async function init() {
   const [dir = "."] = positional();
   const target = resolve(dir);
@@ -539,15 +616,24 @@ async function help() {
   attractor flow check <lienzo.json> [<agente>]
                                             Valida nodos, rutas y los allowedTools de cada
                                             subflow contra su especialista
-  attractor flow apply <lienzo.json> [<agente>] [--dry-run] [--no-publish] [--force]
-                                            Guarda flowData y flow_data iguales y publica
-  attractor chat <agente> [--user id] [--message m] [--tools]
+  attractor flow apply <lienzo.json> [<agente>] [--dry-run] [--no-publish] [--force] [--refresh-agents]
+                                            Guarda flowData y flow_data iguales y publica;
+                                            --refresh-agents copia a cada subflow las
+                                            instrucciones actuales de su especialista
+  attractor chat <agente> [--user id] [--message m] [--tools] [--trace]
                                             Conversa por turnos por el disparador (status,
-                                            handoff y, con --tools, herramientas del turno)
+                                            handoff, con --tools las herramientas y con
+                                            --trace la traza del turno; si el agente responde
+                                            «problema técnico», muestra por qué falló)
   attractor logs <agente> [--since 30m|2h|1d|ISO] [--tool t] [--errors] [--limit N] [--json]
                                             Registros de herramientas: argumentos, errores y
                                             duración; con lienzo suma los especialistas
                                             (--solo-raiz para no hacerlo)
+  attractor trace <conversación> [--errors] [--json]
+                                            Traza de la conversación: router, trabajadores,
+                                            herramientas y el motivo técnico de cada fallo
+                                            (requiere ANALYTICS en el rol de la aplicación)
+  attractor trigger <agente> [status|off]   Estado del disparador HTTP, o apagarlo
 
 Credenciales: con --profile manda ese perfil. Sin él: variables ATTRACTOR_*, .env junto a la
 spec, ATTRACTOR_PROFILE o el perfil por defecto (${CONFIG_FILE}).`);

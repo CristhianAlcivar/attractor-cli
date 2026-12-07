@@ -150,7 +150,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "keep": { "type": "boolean", "default": false, "description": "Dejar el disparador HTTP encendido después de las pruebas." }
+        "keep": { "type": "boolean", "description": "true: dejar el disparador HTTP encendido después de las pruebas. false: apagarlo al terminar apply, haya pruebas o no y aunque ya estuviera encendido. Sin el campo: queda como estaba antes de las pruebas." }
       }
     },
 
