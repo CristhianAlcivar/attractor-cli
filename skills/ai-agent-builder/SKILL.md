@@ -243,29 +243,48 @@ API en `references/attractor-api.md`.
 ### Agentes con lienzo (orquestador + especialistas)
 
 El lienzo vive en el prompt del agente raíz (`answers.flowData` y `answers.flow_data`, siempre
-iguales). Nodos: `router` (rutas con `description` y `targetNodeId`), `subflow` (llama a un
-agente especialista por `agentId`, con `allowedTools`, `inputMapping`/`outputMapping`,
-`returnNodeId`), `transfer`, `question`, `farewell`.
+iguales). Nodos: `router` (rutas con `description` y `targetNodeId`; `fallbackRoute` obligatorio),
+`subflow` (llama a un agente especialista por `agentId`, con `workerName` en snake_case,
+`allowedTools`, `inputMapping`/`outputMapping`, `returnNodeId`), `condition`, `transfer`,
+`question`, `farewell` y otros. La plataforma orquesta si hay algún `router` o `subflow`
+(no depende de `design_mode`).
 
 - `attractor flow get <agente> > lienzo.json` lo exporta; `attractor flow check lienzo.json`
   lo valida; `attractor flow apply lienzo.json [--dry-run]` lo guarda y publica. En la spec del
   raíz, `"flow": "lienzo.json"` hace que apply lo valide y lo aplique junto con el resto.
-- **`allowedTools` de cada subflow**: cada nombre debe ser una acción de datos del especialista
-  o una herramienta de la plataforma que tenga activa (`query_data_table`, `search_knowledge`,
-  las de Maps). Un nombre que no existe falla en ejecución («La herramienta 'X' no está
-  disponible en este agente») sin dejar rastro en los registros; la CLI lo rechaza antes.
+- **`allowedTools` de cada subflow**: cada subflow corre solo con las herramientas de su
+  especialista, filtradas por `allowedTools`. Cada nombre debe ser una acción de datos del
+  especialista o una herramienta de la plataforma que ese especialista tenga activa (Maps con
+  key, `search_knowledge` con KB, `registrar_callback` con callbacks, `recall_customer` con la
+  memoria…). Un nombre que no tiene se descarta sin avisar; la CLI lo rechaza antes.
+  `allowedTools` vacío = el especialista no recibe ninguna herramienta.
 - **Prueba en el raíz**, no solo en cada especialista suelto: dentro del lienzo se comportan
-  distinto. Las herramientas de los subflows se registran con el raíz, así que
-  `called_tool`/`not_called_tool` en las pruebas del raíz las ven; con `flow` en la spec cada
-  turno muestra sus herramientas y el handoff.
+  distinto. La CLI busca las herramientas en los registros del raíz y de sus especialistas, así
+  que `called_tool`/`not_called_tool` en las pruebas del raíz las ven; con `flow` en la spec
+  cada turno muestra sus herramientas y si pidió pasar a una persona.
 - **Diagnóstico**: `attractor chat <agente> --tools` conversa por turnos (mismo `user_id`) y
   muestra `status`, `handoff`, respuesta y herramientas con argumentos y errores.
-  `attractor logs <agente> --since 2h [--errors]` lista los registros de herramientas; los de un
-  especialista dentro del lienzo están en el **raíz**.
-- El `design_mode` del prompt («hybrid» o «flow») se cambia en el panel.
+  `attractor logs <agente> --since 2h [--errors]` lista los registros del agente y de los
+  especialistas de su lienzo.
+
+### Memoria y ajustes del agente
+
+- **Memoria del cliente** (`memory.customer`): el agente recuerda compras, pedidos y
+  preferencias entre conversaciones y canales. Viene **encendida por defecto** (30 días, en
+  todas las conversaciones). Fíjala en la spec cuando importe: `retention` («30d», «12h»),
+  `use_in`, `identify_by` (`channel`, `cedula`, `phone`, `email`, `custom` + `custom_label`) y
+  `variable_names`. Si el agente maneja datos sensibles y no necesita recordar, apágala
+  (`enabled: false`). Vive en el perfil del agente y se aplica sin publicar.
+- **Memoria de la conversación** (`memory.conversation.window`, 0–40): cuántos mensajes
+  recientes ve el agente.
+- `hide_ids_from_ai: true` oculta cédulas y RUC al modelo (los ve como una ficha).
+- `idle_followup { enabled, hours (1–168), message }`: seguimiento si el cliente no responde
+  (solo WhatsApp y Telegram). `humanized_chat`: respuestas en varias burbujas (solo WhatsApp).
+- `callbacks`, `channel_handoff` y `knowledge_graph` van como objetos con la forma de la
+  plataforma (ver `references/attractor-api.md`); la CLI solo cambia las claves que traen.
 
 Lo que la spec todavía no cubre (se configura en el panel): agentes de voz en telefonía o
-salientes; el `design_mode` del prompt; perfiles de autenticación de las acciones de datos; e
+salientes; skills y especialización del agente; perfiles de autenticación de las acciones de datos; e
 integraciones distintas de Google Maps y Web scraping (SMTP, Google Sheets, Slack, base de
 datos…).
 

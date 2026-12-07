@@ -160,7 +160,9 @@ nombra y termina con código 2.
   en modo `callback` (ahí la respuesta no vuelve en la llamada), y al terminar lo deja como
   estaba: apagado salvo `http_trigger.keep: true`, o en su modo anterior si ya estaba encendido.
 - **Respuesta del disparador**: `data = { conversation_id, user_id, reply: { text, components,
-  finish }, handoff, status: "answered" | "human_in_charge" | "error" }`. Con `status: "error"`
+  finish }, handoff: { requested, reason? }, status: "answered" | "human_in_charge" | "error" }`.
+  `reason` = `component:transfer`, `component:transfer (<razón>)`, `marker:asesor` o `flag:agent`.
+  `status: "error"` llega con HTTP 502. Con `status: "error"`
   el texto es genérico («Error interno.») y la prueba cuenta como fallida.
 - **El disparador no devuelve trazas de herramientas.** Para `expect.called_tool` la CLI consulta
   `GET /api/tool-logs?serviceId=<agente>&startDate=<inicio del turno>` (`rows[].act_resource_id`
@@ -185,25 +187,60 @@ nombra y termina con código 2.
 
 ## Lienzo (agente con flujo)
 
-- **Dónde vive**: en el prompt del agente raíz, `answers.flowData` y una copia idéntica en
-  `answers.flow_data` (`{ version, updatedAt, nodes, edges }`). Se escribe con
-  `PUT /api/prompt/:code` reenviando todo `answers` (y `name`); la CLI guarda ambas iguales y
-  relee para confirmarlo. `answers.design_mode` (`prompt` | `hybrid` | `flow`) decide si se usa.
+- **Dónde vive**: en el prompt del agente raíz, `answers.flow_data` y una copia idéntica en
+  `answers.flowData` (`{ version, updatedAt, nodes, edges }`). `PUT /api/prompt/:code` toma
+  `flow_data ?? flowData` y guarda las dos iguales; el runtime lee primero `flow_data`. El PUT
+  reconstruye `answers` con una lista blanca: hay que reenviar todo `answers` (y `name`).
+- **El PUT no valida el lienzo** (solo exige que `nodes` y `edges` sean listas; si no, lo
+  descarta en silencio). `POST /api/prompt/flows/validate` `{ flow }` → `{ issues: [{ code,
+  severity: error|warning|info, message, nodeId }], valid }` corre la validación de la
+  plataforma. Ojo: ahí `subflow_not_found` es falso para subflows con agente (busca el `agentId`
+  entre flujos publicados por código de prompt). `POST /api/service/:code/publish` no valida.
+- **design_mode** (`prompt` | `hybrid` | `flow`) es del editor: agents-ai orquesta si hay algún
+  nodo `router` o `subflow`.
 - **Nodos**: `router.routes[] = { key, description, priority, targetNodeId }`,
   `router.fallbackRoute`, `router.confidenceThreshold`, `router.extractableVariables`;
   `subflow = { agentId, agentName, workerName, objective, allowedTools, inputMapping,
   outputMapping, returnMode, returnNodeId, timeoutSeconds, maxRetries, ... }`;
   `transfer = { transferMode, transferTarget }`; `question.options`; `farewell`.
   `edges[] = { id, from, to, priority, condition }`.
-- **`allowedTools`**: nombres de acciones de datos del especialista (`agentId`) o herramientas de
-  la plataforma que tenga activas (`query_data_table` con `answers.data_tables`,
-  `search_knowledge` con KB, las de Maps con `integrations.google_maps.api_key`). Un nombre que
-  el especialista no tiene falla con «La herramienta 'X' no está disponible en este agente» y no
-  queda en `/api/tool-logs`.
-- **Registros**: `GET /api/tool-logs?serviceId=&startDate=&limit=` responde `rows[]` con
-  `act_date`, `act_action`, `act_resource_id` (herramienta) y `act_metadata` (JSON en texto:
-  `args`, `error`, `result`, duración). Lo que hace un subflow se registra con el `serviceId`
-  del agente **raíz**. Los argumentos sensibles llegan enmascarados (`******5678`).
+- **`allowedTools`**: el subflow corre con las herramientas PROPIAS del especialista
+  (`agentId`), filtradas por esta lista (`filter_tools`); un nombre que no tiene se descarta sin
+  avisar y la lista vacía deja al especialista sin herramientas. Herramientas de la plataforma
+  (mcp-server `ToolRegistryService`): siempre `get_current_time`, `read_document`,
+  `save_wrapup`, `create_csv|excel|pdf`, `calculate*`, `validate_*`, `scrape_webpage`; con
+  tablas visibles `query_data_table` (y `upsert_data_table_row` si alguna es `read_write`;
+  `answers.data_tables` vacío = todas las del workspace); con KB `search_knowledge`; con Maps
+  `geocode_location`, `search_nearby_places`, `find_nearest_place`, `calculate_route`,
+  `compare_routes`, `get_place_details`, `generate_maps_link`; con callbacks
+  `registrar_callback` (+ `notificar_equipo`); con Cal.com `consultar_disponibilidad`,
+  `agendar_reunion`; con grafo `query_knowledge_graph`; con `channel_handoff`
+  `continuar_por_whatsapp|llamada`, `enviar_por_correo`; con SMTP, Sheets, BD, HTTP, Slack,
+  Drive, Calendar, Notion o GitHub las suyas; memoria del cliente `recall_customer`,
+  `remember_customer` (agents-ai).
+- **Registros**: `GET /api/tool-logs?serviceId=&tool=&status=ok|error|all&startDate=&endDate=&limit=(≤500)&offset=`
+  responde `{ rows, total }` de la más reciente a la más antigua: `act_code`, `act_date`,
+  `act_action` (`tool_executed`|`tool_failed`), `act_resource_id` (herramienta) y `act_metadata`
+  (JSON en texto: `duration_ms`, `args` enmascarados, `result`, `error`, `channel`, `ok`). No
+  trae la conversación. En producción lo que hace un subflow aparece con el `serviceId` del raíz
+  (el código de agents-ai lo llama con el del especialista): consulta ambos. La memoria del
+  cliente no deja registros.
+
+## Memoria y ajustes del agente
+
+- **Memoria**: en el perfil del agente, `GET`/`PUT /api/service/:code/profile`
+  (`{ specialization?, profile? }`; módulo SERVICE). **El PUT reemplaza el perfil completo**:
+  leer, cambiar y reenviar. `profile.memoryPolicy.customer = { enabled, retention: { value,
+  unit: hours|days }, identifiers: [channel|cedula|phone|email|custom], customLabel (≤60),
+  useIn: [inbound_messages|campaign_messages|inbound_calls|outbound_calls], identifierKeys:
+  { cedula|phone|email|custom: [≤5 nombres de ≤40] } }`; `memoryPolicy.conversation = {
+  enabled, window 0–40 }`. Sin perfil: memoria del cliente encendida, 30 días, todo. Se lee en
+  vivo (no hace falta publicar).
+- **En `answers` del prompt**: `callbacks`, `channel_handoff`, `knowledge_graph {enabled,
+  context}` (en vivo), `messaging_idle_followup_enabled|_hours (1–168)|_message` (WhatsApp y
+  Telegram), `humanized_chat` (WhatsApp), `hide_ids_from_ai`, `trace_enabled`, `secure_flows`.
+  Los booleanos que no se reenvían quedan en `false`.
+- El bloque `agent` de los nodos del lienzo es un borrador del editor: ningún runtime lo lee.
 - **Timeouts desde la plataforma**: una URL que responde desde la máquina local puede dar
   `mcp_call_error: timed out` o `timeout of 30000ms exceeded` desde la plataforma (p. ej.
   postman-echo.com). `attractor doctor` cruza la prueba local con esos registros.

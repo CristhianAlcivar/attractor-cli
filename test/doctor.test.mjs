@@ -99,21 +99,21 @@ test("doctor: URL que responde aquí pero da timeout en la plataforma", async ()
   assert.match(urls[1].detail, /no responde desde aquí: sin respuesta en 10 s/);
 });
 
-test("doctor: revisa el lienzo del agente y los allowedTools de cada subflow", async () => {
+test("doctor: revisa el lienzo del agente, los allowedTools de cada subflow y la memoria", async () => {
   const flow = { nodes: [
-    { id: "n1", type: "router", router: { routes: [{ key: "a", description: "x", targetNodeId: "n2" }] } },
-    { id: "n2", type: "subflow", label: "Esp", subflow: { agentId: "s1", allowedTools: ["consultar_pedido", "no_existe"] } },
+    { id: "n1", type: "router", router: { fallbackRoute: "a", routes: [{ key: "a", description: "x", targetNodeId: "n2" }] } },
+    { id: "n2", type: "subflow", label: "Esp", subflow: { agentId: "s2", workerName: "esp", allowedTools: ["consultar_pedido", "scrape_webpage", "no_existe"] } },
   ], edges: [] };
-  const prompt = { "GET /api/prompt/p1": () => ({ code: "p1", dataactions: [{ code: "da1", name: "consultar_pedido" }], answers: { data_tables: [], design_mode: "hybrid", flowData: flow, flow_data: flow } }) };
-
-  // Con web scraping activo, un nombre desconocido podría ser esa herramienta: aviso.
-  let lienzo = (await doctor(prompt)).filter((c) => c.area === "Lienzo");
-  assert.ok(lienzo.some((c) => c.status === "warn" && /no_existe.*web scraping/.test(c.detail)));
-
-  // Sin scraping: error.
-  lienzo = (await doctor({
-    ...prompt,
-    "GET /api/service/s1": () => ({ service: { code: "s1", name: "Stela", configuration: { code: "c1" }, publishedVersion: 4, integrations: {} } }),
-  })).filter((c) => c.area === "Lienzo");
-  assert.ok(lienzo.some((c) => c.status === "fail" && /no_existe \(no es una acción de datos/.test(c.detail)));
+  const checks = await doctor({
+    "GET /api/prompt/p1": () => ({ code: "p1", dataactions: [{ code: "da1", name: "consultar_pedido" }], answers: { data_tables: [], flowData: flow, flow_data: flow } }),
+    "GET /api/service/s1/profile": () => ({ profile: { memoryPolicy: { customer: { enabled: false } } } }),
+    "GET /api/service/s2": () => ({ service: { code: "s2", name: "Esp", configuration: { code: "c2" }, integrations: {} } }),
+    "GET /api/configuration/c2": () => ({ code: "c2", prompts: [{ code: "p2" }] }),
+    "GET /api/prompt/p2": () => ({ code: "p2", dataactions: [{ code: "da1", name: "consultar_pedido" }], answers: {} }),
+  });
+  const lienzo = checks.filter((c) => c.area === "Lienzo");
+  const fails = lienzo.filter((c) => c.status === "fail");
+  assert.equal(fails.length, 1);
+  assert.match(fails[0].detail, /no_existe \(no es una acción de datos/);
+  assert.match(checks.find((c) => c.area === "Memoria").detail, /memoria del cliente apagada/);
 });

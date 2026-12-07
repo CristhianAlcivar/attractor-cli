@@ -17,7 +17,7 @@
 //   attractor flow check <lienzo.json> [<agente>]            Valida el lienzo y los allowedTools de cada subflow
 //   attractor flow apply <lienzo.json> [<agente>] [--dry-run] [--no-publish] [--force]
 //   attractor chat <agente> [--user id] [--message m] [--tools]   Conversa por turnos por el disparador
-//   attractor logs <agente> [--since 30m|2h|ISO] [--tool t] [--errors] [--limit N] [--json]
+//   attractor logs <agente> [--since 30m|2h|ISO] [--tool t] [--errors] [--limit N] [--json] [--solo-raiz]
 //
 // Sin dependencias: Node 18+.
 
@@ -32,7 +32,7 @@ import {
   applyProfileToEnv,
 } from "./profiles.mjs";
 import { listChannels, readAgent } from "./lib/api.mjs";
-import { cleanFlow, diffFlow, flowOf, sameFlow, saveFlow, validateFlow } from "./lib/flow.mjs";
+import { cleanFlow, diffFlow, flowOf, orchestrates, sameFlow, saveFlow, specialistCodes, validateFlow } from "./lib/flow.mjs";
 import { connectClient, ensureTrigger, findAgent } from "./lib/session.mjs";
 import { describeHandoff, triggerTurn } from "./lib/trigger.mjs";
 import { fetchToolLogs, formatToolLog, parseSince } from "./lib/toollogs.mjs";
@@ -317,7 +317,7 @@ async function flowGet(agentName) {
   const service = await findAgent(api, agentName);
   const { prompt } = await readAgent(api, service.code);
   const f = flowOf(prompt);
-  if (!f) throw new Error(`«${service.name}» no tiene lienzo (design_mode: ${prompt?.answers?.design_mode ?? "prompt"}).`);
+  if (!f) throw new Error(`«${service.name}» no tiene lienzo.`);
   const a = prompt.answers;
   if (a.flowData && a.flow_data && !sameFlow(a.flowData, a.flow_data)) {
     err("⚠ flowData y flow_data son distintos en el agente; se exporta flowData (flow apply los iguala).");
@@ -347,17 +347,19 @@ function report(check) {
     console.log(`    disponibles:  ${sf.available.join(", ") || "(ninguna)"}`);
   }
   for (const w of check.warnings) console.log(`⚠ ${w}`);
+  if (rest.includes("--verbose")) for (const i of check.infos) console.log(`· ${i}`);
   for (const e of check.errors) console.log(`✗ ${e}`);
+  console.log(`(estructura revisada por ${check.source === "plataforma" ? "la plataforma, POST /api/prompt/flows/validate" : "la CLI: la validación de la plataforma no respondió"}; herramientas por especialista, por la CLI)`);
 }
 
 async function flowCheck(file, agentName) {
   const { raw, flow: f } = readFlowFile(file);
   const { api } = await session();
-  const check = await validateFlow(api, f);
-  report(check);
   const name = agentName || raw.agent;
-  if (name) {
-    const service = await findAgent(api, name);
+  const service = name ? await findAgent(api, name) : null;
+  const check = await validateFlow(api, f, { rootCode: service?.code });
+  report(check);
+  if (service) {
     const { prompt } = await readAgent(api, service.code);
     const changes = diffFlow(flowOf(prompt), f);
     console.log(changes.length ? `\nFrente a «${service.name}»:\n  ${changes.join("\n  ")}` : `\nIgual al lienzo de «${service.name}».`);
@@ -375,7 +377,7 @@ async function flowApply(file, agentName) {
   const service = await findAgent(api, name);
   console.log(`· Agente: ${service.name} (${service.code})`);
 
-  const check = await validateFlow(api, f);
+  const check = await validateFlow(api, f, { rootCode: service.code });
   report(check);
   if (check.errors.length) {
     if (!rest.includes("--force")) throw new Error(`El lienzo tiene ${check.errors.length} error(es); corrígelos (o --force para aplicarlo igual).`);
@@ -390,9 +392,8 @@ async function flowApply(file, agentName) {
   if (!changes.length && !unequal && a.flowData && a.flow_data) return console.log("· Lienzo: sin cambios");
   console.log(`· Lienzo: ${changes.length ? `${changes.length} cambio(s)` : "igualar flowData y flow_data"}`);
   for (const c of changes) console.log(`    ${c}`);
-  if ((a.design_mode ?? "prompt") === "prompt") {
-    console.log("⚠ El prompt está en design_mode «prompt»: el agente no usará el lienzo hasta cambiarlo a «hybrid» o «flow» en el panel.");
-  }
+  // La orquestación no depende de design_mode: se activa si hay algún router o subflow.
+  if (!orchestrates(f)) console.log("⚠ El lienzo no tiene nodos router ni subflow: la plataforma no orquesta con él.");
   if (dry) return console.log("\nSimulación (--dry-run): no se escribió nada.");
 
   const out = await saveFlow(api, promptCode, f, { log: console.log });
@@ -409,6 +410,7 @@ async function chat() {
   const { api, base } = await session();
   const service = await findAgent(api, name);
   const showTools = rest.includes("--tools");
+  const { codes, names } = showTools ? await withSpecialists(api, service) : { codes: [service.code], names: new Map() };
   const newUser = () => `chat-${randomBytes(4).toString("hex")}`;
   let userId = flag("user") || newUser();
   const { token, restore } = await ensureTrigger(api, service, {
@@ -429,14 +431,14 @@ async function chat() {
     console.log(`  [${meta.join(" · ")}]`);
     console.log(r.reply != null ? `${service.name}: ${r.reply}` : `✗ ${r.error}`);
     if (showTools) {
-      // Los registros llegan con retraso; los de los subflows van con el serviceId del raíz.
+      // Los registros llegan con retraso. Se buscan en el raíz y en sus especialistas.
       await new Promise((ok) => setTimeout(ok, 2000));
-      const rows = await fetchToolLogs(api, { serviceCode: service.code, since: r.startedAt, limit: 50 })
+      const rows = await fetchToolLogs(api, { serviceCodes: codes, since: r.startedAt, limit: 50 })
         .catch((e) => { console.log(`  (registros: ${e.message})`); return null; });
       if (rows) {
         const mine = rows.filter((x) => !r.conversationId || !x.conversationId || x.conversationId === r.conversationId);
         if (!mine.length) console.log("  herramientas: ninguna");
-        for (const x of mine) console.log("  " + formatToolLog(x).replace(/\n/g, "\n  "));
+        for (const x of mine) console.log("  " + formatToolLog(x, { agent: names.get(x.serviceCode) }).replace(/\n/g, "\n  "));
       }
     }
   };
@@ -475,20 +477,31 @@ async function logs() {
   const limit = Math.min(500, Math.max(1, Number(flag("limit") ?? 100) || 100));
   const { api } = await session();
   const service = await findAgent(api, name);
-  let rows = await fetchToolLogs(api, { serviceCode: service.code, since, limit });
+  // Con lienzo se suman sus especialistas (--solo-raiz para no hacerlo).
+  const { codes, names } = rest.includes("--solo-raiz") ? { codes: [service.code], names: new Map() } : await withSpecialists(api, service);
   const tool = flag("tool");
-  if (tool) rows = rows.filter((r) => r.tool === tool);
-  if (rest.includes("--errors")) rows = rows.filter((r) => r.error);
-  if (rest.includes("--json")) return console.log(JSON.stringify(rows, null, 2));
+  const rows = await fetchToolLogs(api, { serviceCodes: codes, since, limit, tool, errorsOnly: rest.includes("--errors") });
+  if (rest.includes("--json")) return console.log(JSON.stringify(rows.map((r) => ({ ...r, agent: names.get(r.serviceCode) ?? null })), null, 2));
 
-  console.log(`${rows.length} registro(s) de «${service.name}» desde ${since.replace("T", " ").slice(0, 19)} UTC${tool ? ` · ${tool}` : ""}`);
-  for (const r of rows) console.log(formatToolLog(r, { width: process.stdout.columns || 160 }));
+  const scope = codes.length > 1 ? ` y ${codes.length - 1} especialista(s) de su lienzo` : "";
+  console.log(`${rows.length} registro(s) de «${service.name}»${scope} desde ${since.replace("T", " ").slice(0, 19)} UTC${tool ? ` · ${tool}` : ""}`);
+  for (const r of rows) console.log(formatToolLog(r, { width: process.stdout.columns || 160, agent: codes.length > 1 ? names.get(r.serviceCode) : null }));
   if (!rows.length || rows.length >= limit) console.log("");
-  if (rows.length >= limit) console.log(`Hay más: sube --limit (máx. 500) o acota --since.`);
+  if (rows.length >= limit) console.log("Puede haber más: sube --limit o acota --since.");
   if (!rows.length) {
-    console.log("Si este agente es un especialista de un lienzo, lo que hace dentro del lienzo se registra con");
-    console.log("el agente raíz: consulta los registros del raíz.");
+    console.log("Si este agente es un especialista de un lienzo, lo que hace dentro del lienzo puede quedar con");
+    console.log("el agente raíz: consulta también los registros del raíz.");
   }
+}
+
+// El agente y, si tiene lienzo, sus especialistas: códigos y nombres para los registros.
+async function withSpecialists(api, service) {
+  const names = new Map([[service.code, service.name]]);
+  const { prompt } = await readAgent(api, service.code).catch(() => ({}));
+  for (const n of flowOf(prompt)?.nodes || []) {
+    if (n?.subflow?.agentId) names.set(n.subflow.agentId, n.subflow.agentName || n.label || n.subflow.agentId);
+  }
+  return { codes: [service.code, ...specialistCodes(flowOf(prompt))].filter((c, i, a) => a.indexOf(c) === i), names };
 }
 
 async function init() {
@@ -533,7 +546,8 @@ async function help() {
                                             handoff y, con --tools, herramientas del turno)
   attractor logs <agente> [--since 30m|2h|1d|ISO] [--tool t] [--errors] [--limit N] [--json]
                                             Registros de herramientas: argumentos, errores y
-                                            duración (los de subflows están en el raíz)
+                                            duración; con lienzo suma los especialistas
+                                            (--solo-raiz para no hacerlo)
 
 Credenciales: con --profile manda ese perfil. Sin él: variables ATTRACTOR_*, .env junto a la
 spec, ATTRACTOR_PROFILE o el perfil por defecto (${CONFIG_FILE}).`);

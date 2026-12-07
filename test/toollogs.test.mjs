@@ -54,7 +54,7 @@ test("not_called_tool consulta los registros y agota los intentos antes de dar p
   const lookup = createToolLogLookup(c.api, { serviceCode: "raiz", sleep: noSleep });
   const r = await runSuite({
     tests: [{ message: "me robaron la tarjeta", expect: { not_called_tool: "bloquear_tarjeta" } }],
-    trigger: async () => ({ reply: "¿Confirma el bloqueo?", startedAt: "t", handoff: { type: "subflow", target: "emergencias" } }),
+    trigger: async () => ({ reply: "¿Confirma el bloqueo?", startedAt: "t", handoff: { requested: false } }),
     lookupTools: lookup,
     newUserId: () => "u",
   });
@@ -66,12 +66,12 @@ test("show_tools: muestra las herramientas y el handoff de cada turno sin expect
   const lines = [];
   await runSuite({
     tests: [{ message: "hola" }],
-    trigger: async () => ({ reply: "hola", startedAt: "t", handoff: { type: "subflow", target: "emergencias" } }),
+    trigger: async () => ({ reply: "hola", startedAt: "t", handoff: { requested: true, reason: "marker:asesor" } }),
     lookupTools: async () => ["query_data_table"],
     newUserId: () => "u",
     showTools: true,
     log: (l) => lines.push(l),
   });
   assert.ok(lines.includes("    Herramientas: query_data_table"));
-  assert.ok(lines.includes("    Handoff: subflow · emergencias"));
+  assert.ok(lines.includes("    Handoff: pasa a una persona (marker:asesor)"));
 });

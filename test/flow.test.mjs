@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createClient } from "../lib/api.mjs";
-import { cleanFlow, diffFlow, sameFlow, saveFlow, validateFlow, validateFlowShape } from "../lib/flow.mjs";
+import { cleanFlow, diffFlow, flowOf, orchestrates, sameFlow, saveFlow, validateFlow, validateFlowShape } from "../lib/flow.mjs";
 import { mockFetch, noSleep } from "./mock-fetch.mjs";
 
 const FLOW = {
@@ -13,7 +13,7 @@ const FLOW = {
       { key: "menu", description: "ambiguo", targetNodeId: "n3" },
     ], fallbackRoute: "menu" } },
     { id: "n2", type: "subflow", label: "Emergencias", subflow: {
-      agentId: "esp-1", agentName: "BN · Emergencias", returnNodeId: "n1",
+      agentId: "esp-1", agentName: "BN · Emergencias", workerName: "emergencias", returnNodeId: "n1",
       allowedTools: ["query_data_table", "bloquear_tarjeta", "bloquear_tarjta"],
     } },
     { id: "n3", type: "question", label: "¿En qué le ayudo?", options: ["a"] },
@@ -28,44 +28,86 @@ function client(routes) {
   return { api: c.api, calls };
 }
 
-const specialistRoutes = {
-  "GET /api/service/esp-1": () => ({ service: { code: "esp-1", name: "BN · Emergencias", configuration: { code: "c2" }, kbs: [] } }),
+const specialist = ({ integrations = {}, answers = {}, profile = null } = {}) => ({
+  "GET /api/service/esp-1": () => ({ service: { code: "esp-1", name: "BN · Emergencias", configuration: { code: "c2" }, kbs: [], integrations } }),
+  "GET /api/service/esp-1/profile": () => ({ agentId: "esp-1", profile }),
   "GET /api/configuration/c2": () => ({ code: "c2", prompts: [{ code: "p2" }] }),
-  "GET /api/prompt/p2": () => ({ code: "p2", dataactions: [{ code: "da1", name: "bloquear_tarjeta" }], answers: { data_tables: ["tb1"] } }),
-};
+  "GET /api/prompt/p2": () => ({ code: "p2", dataactions: [{ code: "da1", name: "bloquear_tarjeta" }], answers }),
+});
 
-test("forma: rutas, aristas y fallbackRoute que apuntan a nodos inexistentes", () => {
+test("forma: las reglas de error de la plataforma que se ven sin red", () => {
   const bad = structuredClone(FLOW);
   bad.nodes[0].router.routes[1].targetNodeId = "n9";
-  bad.nodes[0].router.fallbackRoute = "otra";
+  delete bad.nodes[0].router.fallbackRoute;
+  bad.nodes[1].subflow.workerName = "Emergencias Bancarias";
+  bad.nodes.push({ id: "n4", type: "nodo_raro" });
   bad.edges.push({ id: "e3", from: "n2", to: "n8" });
-  const { errors } = validateFlowShape(bad);
+  const { errors, warnings } = validateFlowShape(bad);
   assert.ok(errors.some((e) => /«menu» apunta a n9/.test(e)));
-  assert.ok(errors.some((e) => /fallbackRoute «otra»/.test(e)));
+  assert.ok(errors.some((e) => /falta fallbackRoute/.test(e)));
+  assert.ok(errors.some((e) => /workerName en snake_case/.test(e)));
   assert.ok(errors.some((e) => /e3: to n8 no existe/.test(e)));
+  assert.ok(warnings.some((w) => /«nodo_raro» desconocido; la plataforma lo trata como «message»/.test(w)));
   assert.deepEqual(validateFlowShape(FLOW).errors, []);
 });
 
-test("allowedTools: un nombre que el especialista no tiene es error; las de plataforma activas pasan", async () => {
-  const { api } = client(specialistRoutes);
-  const r = await validateFlow(api, FLOW);
-  assert.equal(r.errors.length, 1);
-  assert.match(r.errors[0], /bloquear_tarjta \(no es una acción de datos de «BN · Emergencias»/);
-  assert.deepEqual(r.subflows[0].missing.length, 1);
-});
-
-test("allowedTools: herramienta de plataforma que el especialista no tiene activa", async () => {
+test("allowedTools: el nombre que el especialista no tiene es error; las de siempre pasan", async () => {
+  const { api } = client(specialist());
   const flow = structuredClone(FLOW);
-  flow.nodes[1].subflow.allowedTools = ["calculate_route"];
-  const { api } = client(specialistRoutes);
+  flow.nodes[1].subflow.allowedTools.push("get_current_time", "scrape_webpage", "recall_customer");
   const r = await validateFlow(api, flow);
-  assert.match(r.errors[0], /calculate_route \(herramienta de la plataforma: el especialista no tiene Google Maps con key\)/);
+  assert.equal(r.source, "local", "sin el endpoint de la plataforma usa la revisión local");
+  assert.equal(r.errors.length, 1);
+  assert.match(r.errors[0], /bloquear_tarjta \(no es una acción de datos de «BN · Emergencias».*la descarta sin avisar/);
 });
 
-test("especialista inexistente", async () => {
-  const { api } = client({ "GET /api/service/esp-1": () => ({ status: 404, body: { success: false, error: "no existe" } }) });
+test("allowedTools: herramientas de plataforma según lo que el especialista tiene activo", async () => {
+  const flow = structuredClone(FLOW);
+  flow.nodes[1].subflow.allowedTools = ["compare_routes", "registrar_callback", "recall_customer"];
+  let r = await validateFlow(client(specialist()).api, flow);
+  assert.ok(r.errors.some((e) => /compare_routes .*Google Maps con key/.test(e)));
+  assert.ok(r.errors.some((e) => /registrar_callback .*callbacks activados/.test(e)));
+  assert.ok(!r.errors.some((e) => /recall_customer/.test(e)), "memoria encendida por defecto");
+
+  r = await validateFlow(client(specialist({
+    integrations: { google_maps: { api_key: "AIza" + "x".repeat(35) } },
+    answers: { callbacks: { enabled: true } },
+    profile: { memoryPolicy: { customer: { enabled: false } } },
+  })).api, flow);
+  assert.deepEqual(r.errors.map((e) => e.replace(/ \(.*/, "")), ["subflow n2 «Emergencias»: allowedTools incluye recall_customer"]);
+});
+
+test("sin allowedTools el especialista no recibe herramientas: aviso", async () => {
+  const flow = structuredClone(FLOW);
+  flow.nodes[1].subflow.allowedTools = [];
+  const r = await validateFlow(client(specialist()).api, flow);
+  assert.ok(r.warnings.some((w) => /no recibe ninguna herramienta/.test(w)));
+});
+
+test("usa la validación de la plataforma cuando responde (sin duplicar avisos de herramientas)", async () => {
+  const { api, calls } = client({
+    ...specialist(),
+    "POST /api/prompt/flows/validate": () => ({ valid: false, issues: [
+      { code: "router_without_fallback", severity: "error", message: "El router no tiene ruta por defecto.", nodeId: "n1" },
+      { code: "tool_not_available", severity: "warning", message: "La herramienta 'x' no está disponible en este agente." },
+      { code: "subflow_not_found", severity: "error", message: "El agente trabajador 'esp-1' no existe o no es accesible.", nodeId: "n2" },
+      { code: "edge_cycle", severity: "info", message: "El flujo tiene ciclos." },
+    ] }),
+  });
   const r = await validateFlow(api, FLOW);
+  assert.equal(r.source, "plataforma");
+  assert.ok(r.errors.includes("El router no tiene ruta por defecto. [n1 «Clasificar»]"));
+  assert.ok(!r.warnings.some((w) => /'x'/.test(w)));
+  assert.ok(!r.errors.some((e) => /trabajador/.test(e)), "subflow_not_found del endpoint es falso para agentes");
+  assert.deepEqual(r.infos, ["El flujo tiene ciclos."]);
+  assert.ok(calls.find((c) => c.path === "/api/prompt/flows/validate").body.flow.nodes);
+});
+
+test("especialista inexistente y especialista igual al raíz", async () => {
+  let r = await validateFlow(client({ "GET /api/service/esp-1": () => ({ status: 404, body: { success: false, error: "no existe" } }) }).api, FLOW);
   assert.match(r.errors[0], /esp-1 \(«BN · Emergencias»\) no se pudo leer \(no existe\)/);
+  r = await validateFlow(client(specialist()).api, FLOW, { rootCode: "esp-1" });
+  assert.match(r.errors[0], /es el mismo agente raíz/);
 });
 
 test("saveFlow guarda flowData y flow_data iguales y conserva el resto de answers", async () => {
@@ -74,14 +116,19 @@ test("saveFlow guarda flowData y flow_data iguales y conserva el resto de answer
     "GET /api/prompt/p1": () => saved,
     "PUT /api/prompt/p1": (req) => { saved = { ...saved, ...req.body }; return saved; },
   });
-  const flow = cleanFlow({ agent: "Raíz", ...FLOW });
-  await saveFlow(api, "p1", flow, { sleep: noSleep, delayMs: 0, now: () => "2026-12-07T00:00:00.000Z" });
+  await saveFlow(api, "p1", cleanFlow({ agent: "Raíz", ...FLOW }), { sleep: noSleep, delayMs: 0, now: () => "2026-12-07T00:00:00.000Z" });
   const put = calls.find((c) => c.method === "PUT").body;
   assert.equal(put.name, "Raíz");
   assert.equal(put.answers.objective, "x");
   assert.deepEqual(put.answers.flowData, put.answers.flow_data);
   assert.equal(put.answers.flowData.agent, undefined, "el campo agent no se guarda");
   assert.equal(put.answers.flowData.updatedAt, "2026-12-07T00:00:00.000Z");
+});
+
+test("flowOf lee flow_data primero (como el runtime); orchestrates mira router/subflow", () => {
+  assert.equal(flowOf({ answers: { flowData: { nodes: [1] }, flow_data: { nodes: [2] } } }).nodes[0], 2);
+  assert.ok(orchestrates(FLOW));
+  assert.ok(!orchestrates({ nodes: [{ id: "a", type: "question" }] }));
 });
 
 test("sameFlow ignora updatedAt; diffFlow nombra lo que cambia", () => {

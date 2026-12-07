@@ -35,7 +35,8 @@ import {
   createClient, readService, serviceBody, findServiceByName as findService, configurationCodeOf,
   resolveWorkspace as resolveWs, withListedFields,
 } from "./lib/api.mjs";
-import { writeVerified, mergeIntegrations } from "./lib/write.mjs";
+import { writeVerified, mergeIntegrations, subsetDiff } from "./lib/write.mjs";
+import { applyMemory, memoryPolicyFromSpec, validateMemorySpec } from "./lib/memory.mjs";
 import { validateIntegrationsSpec, resolveIntegrations, diffIntegrations } from "./lib/integrations.mjs";
 import { applyDataTables, loadTable, validateDataTablesSpec } from "./lib/tables.mjs";
 import { verifyLinks } from "./lib/verify.mjs";
@@ -43,7 +44,8 @@ import { parseArgs } from "./lib/args.mjs";
 import { createVoiceRunner, DEFAULT_PIPER_URL } from "./lib/voice.mjs";
 import { createToolLogLookup, runSuite, triggerPlan, DEFAULT_PASS_THRESHOLD } from "./lib/testing.mjs";
 import { triggerTurn as callTrigger } from "./lib/trigger.mjs";
-import { cleanFlow, diffFlow, flowOf, sameFlow, validateFlow, validateFlowShape } from "./lib/flow.mjs";
+import { cleanFlow, diffFlow, flowOf, orchestrates, sameFlow, specialistCodes, validateFlow, validateFlowShape } from "./lib/flow.mjs";
+import { readAgent } from "./lib/api.mjs";
 
 const { flags, positional } = parseArgs(process.argv.slice(2), ["profile", "runs"]);
 const PROFILE = typeof flags.profile === "string" ? flags.profile : undefined;
@@ -81,6 +83,8 @@ let WORKSPACE = process.env.ATTRACTOR_WORKSPACE || "";
 const PROMPT_KEYS = [
   "objective", "instructions", "tone", "language", "constraints",
   "initial_message", "scope_guard", "conversation_close_minutes",
+  // Ajustes del prompt (answers) que la spec puede fijar; lo que no trae no se toca.
+  "humanized_chat", "hide_ids_from_ai", "trace_enabled", "knowledge_graph", "callbacks", "channel_handoff",
 ];
 const PROMPT_DEFAULTS = {
   instructions: "", tone: "", language: "es", constraints: "", initial_message: "",
@@ -91,6 +95,8 @@ const WRITE_VERIFY_DELAY_MS = Number(process.env.ATTRACTOR_VERIFY_DELAY_MS ?? 20
 
 validateSpec(spec);
 const TESTS = normalizeTests(spec);
+const MEMORY = memoryPolicyFromSpec(spec.memory);
+const describeMemorySpec = () => JSON.stringify(spec.memory);
 // Lienzo (spec.flow = ruta a un JSON como el que da `attractor flow get`).
 const FLOW = spec.flow ? cleanFlow(JSON.parse(readFileSync(resolve(specDir, spec.flow), "utf8"))) : null;
 if (FLOW) {
@@ -330,7 +336,17 @@ function specAnswers({ withDefaults }) {
   if (spec.tools) {
     out.tool_guidance = Object.fromEntries(spec.tools.map((t) => [t.name, t.description]));
   }
+  const f = spec.idle_followup;
+  if (f) {
+    if (f.enabled !== undefined) out.messaging_idle_followup_enabled = f.enabled;
+    if (f.hours !== undefined) out.messaging_idle_followup_hours = f.hours;
+    if (f.message !== undefined) out.messaging_idle_followup_message = f.message;
+  }
   return out;
+}
+
+function isPlainObject(v) {
+  return Boolean(v) && typeof v === "object" && !Array.isArray(v);
 }
 
 async function createPrompt(dataActionCodes, tableCodes) {
@@ -346,14 +362,14 @@ async function createPrompt(dataActionCodes, tableCodes) {
     template: "agent",
     // El prompt de tipo «agent» se guarda siempre con answers y objective.
     answers: {
-      ...specAnswers({ withDefaults: true }),
       design_mode: "prompt",
       direction: "inbound",
       initiator: "human",
       send_data: false,
       trace_enabled: false,
       hide_ids_from_ai: true,
-      knowledge_graph: { enabled: false, context: "" },
+      knowledge_graph: { enabled: false, context: false },
+      ...specAnswers({ withDefaults: true }),
       data_tables: (tableCodes || []).filter((c) => c !== NEW),
       ...(FLOW ? { design_mode: "hybrid", flowData: stampFlow(FLOW), flow_data: stampFlow(FLOW) } : {}),
     },
@@ -375,6 +391,15 @@ async function updatePrompt(promptCode, dataActionCodes, tableCodes) {
       if (JSON.stringify(merged) !== JSON.stringify(answers.tool_guidance || {})) {
         diffs.push("guía de herramientas");
         nextAnswers.tool_guidance = merged;
+      }
+      continue;
+    }
+    // Objetos (callbacks, channel_handoff, knowledge_graph): se compara y se combina solo lo
+    // que la spec trae; el backend completa el resto con sus valores por defecto.
+    if (isPlainObject(v)) {
+      if (subsetDiff(v, answers[k]).length) {
+        diffs.push(k);
+        nextAnswers[k] = { ...(isPlainObject(answers[k]) ? answers[k] : {}), ...v };
       }
       continue;
     }
@@ -406,9 +431,8 @@ async function updatePrompt(promptCode, dataActionCodes, tableCodes) {
       nextAnswers.flow_data = nextAnswers.flowData;
       flowChanged = true;
     }
-    if ((nextAnswers.design_mode ?? "prompt") === "prompt") {
-      log("⚠ Lienzo: el prompt está en design_mode «prompt»; el agente no usa el lienzo hasta cambiarlo a «hybrid» o «flow» en el panel.");
-    }
+    // La orquestación no depende de design_mode: se activa si hay algún router o subflow.
+    if (!orchestrates(FLOW)) log("⚠ Lienzo: no tiene nodos router ni subflow; la plataforma no orquesta con él.");
   }
 
   const body = {};
@@ -418,7 +442,7 @@ async function updatePrompt(promptCode, dataActionCodes, tableCodes) {
     // Se verifica solo lo que la spec cambió: el backend puede normalizar el resto.
     expected.answers = Object.fromEntries([...Object.keys(wanted), "data_tables"]
       .filter((k) => JSON.stringify(answers[k]) !== JSON.stringify(nextAnswers[k]))
-      .map((k) => [k, nextAnswers[k]]));
+      .map((k) => [k, isPlainObject(wanted[k]) ? wanted[k] : nextAnswers[k]]));
     if (flowChanged) {
       const { updatedAt: _u, ...f } = nextAnswers.flowData;
       expected.answers.flowData = f;
@@ -636,6 +660,7 @@ function voiceRunner() {
 
 async function runTests(serviceCode, token, voice) {
   const runs = Number(flags.runs ?? spec.testing?.runs ?? 1);
+  const flow = FLOW || flowOf((await readAgent(api, serviceCode).catch(() => ({})))?.prompt);
   if (voice) log(`\n· Pruebas de voz: ${voice.describe()}`);
   const { failed } = await runSuite({
     voice,
@@ -644,9 +669,10 @@ async function runTests(serviceCode, token, voice) {
     passThreshold: spec.testing?.pass_threshold ?? DEFAULT_PASS_THRESHOLD,
     // Con lienzo se muestran las herramientas de cada turno (las de los subflows se registran
     // con el serviceId del raíz).
-    showTools: spec.testing?.show_tools ?? Boolean(FLOW),
+    showTools: spec.testing?.show_tools ?? orchestrates(flow),
     trigger: (message, userId) => triggerTurn(serviceCode, token, message, userId),
-    lookupTools: createToolLogLookup(api, { serviceCode, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) }),
+    // Se buscan en el raíz y en los especialistas del lienzo (ver lib/toollogs.mjs).
+    lookupTools: createToolLogLookup(api, { serviceCodes: [serviceCode, ...specialistCodes(flow)], sleep: (ms) => new Promise((r) => setTimeout(r, ms)) }),
     newUserId: () => `prueba-${randomBytes(4).toString("hex")}`,
     agentName: spec.name,
     log,
@@ -672,8 +698,8 @@ async function main() {
     if (!service) fail(`No existe el agente "${spec.name}" en este workspace.`);
   } else {
     if (FLOW) {
-      const check = await validateFlow(api, FLOW);
-      for (const w of check.warnings) if (!w.includes("desconocido para la CLI")) log(`⚠ Lienzo: ${w}`);
+      const check = await validateFlow(api, FLOW, { rootCode: service?.code });
+      for (const w of check.warnings) log(`⚠ Lienzo: ${w}`);
       for (const sf of check.subflows) {
         log(`· Lienzo: subflow «${sf.label}» → ${sf.agent}: ${sf.allowed.length} herramienta(s)${sf.missing.length ? `, ${sf.missing.length} no disponible(s)` : " disponibles"}`);
       }
@@ -698,6 +724,10 @@ async function main() {
       const configurationCode = await createConfiguration(modelCode, promptCode);
       serviceCode = await createService(configurationCode, kbs);
       changed = true;
+      if (MEMORY) {
+        if (serviceCode === NEW) await mutate(`Memoria: ${describeMemorySpec()}`, async () => {});
+        else await applyMemory(api, serviceCode, MEMORY, { mutate, log, delayMs: WRITE_VERIFY_DELAY_MS });
+      }
     } else {
       log(`· El agente "${spec.name}" existe (${service.code}): comparo con la spec.`);
       service = withListedFields(await readService(api, service.code), service);
@@ -707,6 +737,8 @@ async function main() {
       changed = (await updatePrompt(promptCode, dataActionCodes, tableCodes)) || changed;
       changed = (await updateConfiguration(cfg)) || changed;
       changed = (await updateService(service, kbs)) || changed;
+      // La memoria vive en el perfil del agente y se aplica en vivo: no hace falta publicar.
+      if (MEMORY) await applyMemory(api, service.code, MEMORY, { mutate, log, delayMs: WRITE_VERIFY_DELAY_MS });
       if (dataActionCodes && plan.some((p) => p.startsWith("Acción de datos"))) changed = true;
     }
 
@@ -784,6 +816,7 @@ function offlinePlan() {
     for (const c of columns) log(`      · ${c.key} (${c.type}${c.is_key ? ", búsqueda exacta" : ""}) ← «${c.label}»`);
   }
   log(`  → Prompt "${spec.name}" — objetivo: ${spec.objective}`);
+  if (MEMORY) log(`  → Memoria: ${describeMemorySpec()}`);
   if (FLOW) log(`  → Lienzo ${spec.flow}: ${FLOW.nodes.length} nodos, ${(FLOW.edges || []).length} aristas (los especialistas se revisan con credenciales)`);
   log(`  → Configuración con el modelo ${JSON.stringify(spec.model || "(primer proveedor)")}`);
   log(`  → Agente "${spec.name}"${spec.channel ? ` desplegado en el canal ${spec.channel}` : ""}`);
@@ -804,7 +837,8 @@ function validateSpec(s) {
     "$schema", "name", "description", "objective", "instructions", "tone", "language", "constraints",
     "initial_message", "scope_guard", "conversation_close_minutes", "max_tokens", "model",
     "temperature", "timezone", "knowledge_base", "data_tables", "tools", "integrations", "channel", "publish", "http_trigger",
-    "tests", "test_messages", "testing", "flow",
+    "tests", "test_messages", "testing", "flow", "memory",
+    "humanized_chat", "hide_ids_from_ai", "trace_enabled", "knowledge_graph", "callbacks", "channel_handoff", "idle_followup",
   ]);
   for (const k of Object.keys(s)) if (!allowed.has(k)) errors.push(`campo desconocido: ${k}`);
 
@@ -844,6 +878,30 @@ function validateSpec(s) {
   }
 
   errors.push(...validateIntegrationsSpec(s.integrations));
+  errors.push(...validateMemorySpec(s.memory));
+  for (const k of ["humanized_chat", "hide_ids_from_ai", "trace_enabled"]) {
+    if (s[k] !== undefined && typeof s[k] !== "boolean") errors.push(`${k} es true o false`);
+  }
+  if (s.knowledge_graph !== undefined) {
+    const kg = s.knowledge_graph;
+    if (!isPlainObject(kg) || Object.keys(kg).some((k) => !["enabled", "context"].includes(k)) || Object.values(kg).some((v) => typeof v !== "boolean")) {
+      errors.push("knowledge_graph: { enabled: true|false, context: true|false }");
+    }
+  }
+  for (const k of ["callbacks", "channel_handoff"]) {
+    if (s[k] !== undefined && (!isPlainObject(s[k]) || typeof s[k].enabled !== "boolean")) errors.push(`${k} es un objeto con enabled: true|false (ver agent-spec.schema.json)`);
+  }
+  const f = s.idle_followup;
+  if (f !== undefined) {
+    if (!isPlainObject(f)) errors.push("idle_followup debe ser un objeto { enabled, hours, message }");
+    else {
+      for (const k of Object.keys(f)) if (!["enabled", "hours", "message"].includes(k)) errors.push(`idle_followup.${k}: campo desconocido`);
+      if (f.enabled !== undefined && typeof f.enabled !== "boolean") errors.push("idle_followup.enabled es true o false");
+      if (f.hours !== undefined && !(Number.isInteger(f.hours) && f.hours >= 1 && f.hours <= 168)) errors.push("idle_followup.hours: entero de 1 a 168");
+      if (f.message !== undefined && typeof f.message !== "string") errors.push("idle_followup.message es texto");
+      if (f.enabled && !String(f.message ?? "").trim()) errors.push("idle_followup.message: escribe el mensaje de seguimiento");
+    }
+  }
   errors.push(...validateDataTablesSpec(s.data_tables, { exists: (f) => existsSync(resolve(specDir, f)) }));
 
   for (const [i, t] of (s.tests || []).entries()) {

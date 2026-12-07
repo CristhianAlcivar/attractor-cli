@@ -91,6 +91,60 @@
 
     "channel": { "type": "string", "format": "uuid", "description": "Canal donde desplegarlo: uuid de `attractor channels` (GET /api/channel). Sin canal no se despliega." },
     "publish": { "type": "boolean", "default": true },
+    "memory": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Memoria del agente (perfil: /api/service/:code/profile; se aplica sin publicar). Solo se toca lo que trae la spec.",
+      "properties": {
+        "customer": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Memoria del cliente: recuerda compras, pedidos y preferencias entre conversaciones y canales. Encendida por defecto (30 días, todas las conversaciones).",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "retention": { "type": "string", "pattern": "^\\d+\\s*[hdHD]$", "description": "Cuánto recuerda: 1h–8760h o 1d–365d. Defecto 30d." },
+            "use_in": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["inbound_messages", "campaign_messages", "inbound_calls", "outbound_calls"] } },
+            "identify_by": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["channel", "cedula", "phone", "email", "custom"] } },
+            "custom_label": { "type": "string", "minLength": 1, "maxLength": 60, "description": "Nombre del identificador propio (con identify_by custom), p. ej. «número de socio»." },
+            "variable_names": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Nombres de variable que tu flujo ya manda, por dato (hasta 5).",
+              "properties": {
+                "cedula": { "$ref": "#/$defs/varNames" }, "phone": { "$ref": "#/$defs/varNames" },
+                "email": { "$ref": "#/$defs/varNames" }, "custom": { "$ref": "#/$defs/varNames" }
+              }
+            }
+          }
+        },
+        "conversation": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "window": { "type": "integer", "minimum": 0, "maximum": 40, "description": "Mensajes recientes que ve el agente." }
+          }
+        }
+      }
+    },
+    "humanized_chat": { "type": "boolean", "description": "Respuestas en varias burbujas con pausas (solo WhatsApp)." },
+    "hide_ids_from_ai": { "type": "boolean", "description": "El modelo no ve cédulas ni RUC, solo una ficha [ID1-…]." },
+    "trace_enabled": { "type": "boolean", "description": "Traza detallada de la conversación (herramientas, argumentos, validaciones)." },
+    "knowledge_graph": {
+      "type": "object", "additionalProperties": false,
+      "properties": { "enabled": { "type": "boolean" }, "context": { "type": "boolean", "description": "Además inyecta el subgrafo en cada turno." } }
+    },
+    "callbacks": { "type": "object", "required": ["enabled"], "properties": { "enabled": { "type": "boolean" } }, "description": "answers.callbacks de la plataforma: devolución de llamada (registrar_callback) y aviso al equipo (notificar_equipo, con notify_emails o notify_channel). Solo se cambian las claves que trae." },
+    "channel_handoff": { "type": "object", "required": ["enabled"], "properties": { "enabled": { "type": "boolean" } }, "description": "answers.channel_handoff de la plataforma: seguir por WhatsApp, llamada o correo. Solo se cambian las claves que trae." },
+    "idle_followup": {
+      "type": "object", "additionalProperties": false,
+      "description": "Mensaje de seguimiento si el cliente no responde (solo WhatsApp y Telegram).",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "hours": { "type": "integer", "minimum": 1, "maximum": 168 },
+        "message": { "type": "string" }
+      }
+    },
     "flow": { "type": "string", "pattern": "\\.json$", "description": "Lienzo del agente (modo híbrido/flujo): ruta, relativa a la spec, al JSON que da `attractor flow get <agente>`. apply lo valida (rutas, aristas y allowedTools de cada subflow contra su especialista) y lo guarda en answers.flowData y answers.flow_data, iguales." },
     "http_trigger": {
       "type": "object",
@@ -111,7 +165,7 @@
       "description": "Cómo se corren las pruebas.",
       "properties": {
         "runs": { "type": "integer", "minimum": 1, "maximum": 10, "default": 1, "description": "Corridas de la suite (--runs lo sobrescribe). Cada corrida usa una conversación nueva." },
-        "show_tools": { "type": "boolean", "description": "Muestra las herramientas usadas en cada turno (de GET /api/tool-logs), aunque el caso no tenga called_tool. Por defecto true si la spec tiene flow: las de los subflows se registran con el agente raíz." },
+        "show_tools": { "type": "boolean", "description": "Muestra las herramientas usadas en cada turno (de GET /api/tool-logs), aunque el caso no tenga called_tool. Por defecto true si el agente tiene lienzo. Se buscan en los registros del raíz y de sus especialistas." },
         "pass_threshold": { "type": "number", "exclusiveMinimum": 0, "default": 0.6667, "description": "Mínimo para que un caso pase: fracción de las corridas (por defecto 2 de 3) o número de corridas." },
         "voice": {
           "type": "object",
@@ -139,6 +193,7 @@
   },
 
   "$defs": {
+    "varNames": { "type": "array", "minItems": 1, "maxItems": 5, "items": { "type": "string", "minLength": 1, "maxLength": 40 } },
     "dataTable": {
       "type": "object",
       "additionalProperties": false,

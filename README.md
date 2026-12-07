@@ -116,6 +116,9 @@ que tu editor autocomplete y valide los campos.
 | `integrations` | `google_maps` (`api_key_env`, `region`, `language`, `rate_limit_per_minute`) y `scrape` (`allow_hosts`, `timeout_ms`) |
 | `channel` | Canal donde desplegarlo (uuid; lo ves con `attractor channels`). Sin él no se despliega |
 | `flow` | Ruta al lienzo (JSON de `attractor flow get`). Se valida y se guarda en `flowData` y `flow_data` |
+| `memory` | Memoria del cliente (`enabled`, `retention`, `use_in`, `identify_by`, `custom_label`, `variable_names`) y de la conversación (`window`) |
+| `humanized_chat`, `hide_ids_from_ai`, `trace_enabled` | Respuestas en varias burbujas (WhatsApp), ocultar cédulas/RUC al modelo, traza detallada |
+| `knowledge_graph`, `callbacks`, `channel_handoff`, `idle_followup` | Grafo de conocimiento, devolución de llamadas y aviso al equipo, cambio de canal, seguimiento si el cliente no responde |
 | `tests` | Casos con `expect`: `contains`, `contains_any`, `not_contains`, `matches`, `refuses`, `max_chars`, `called_tool`, `not_called_tool`, `max_seconds`; `new_conversation` por caso |
 | `testing` | `runs`, `pass_threshold` (por defecto 2 de 3), `show_tools` y `voice` (pruebas con Piper) |
 
@@ -139,6 +142,29 @@ agente tampoco tiene key.
   "scrape": { "allow_hosts": ["tu-empresa.com"] }
 }
 ```
+
+**Memoria:** no va en el prompt sino en el perfil del agente (`/api/service/:code/profile`) y se
+aplica en vivo, sin publicar. Sin configurarla, la memoria del cliente ya está **encendida** (30
+días, en todas las conversaciones, reconociendo por todos los datos). La CLI solo toca lo que la
+spec trae y conserva el resto del perfil.
+
+```json
+"memory": {
+  "customer": {
+    "enabled": true,
+    "retention": "30d",
+    "use_in": ["inbound_messages", "inbound_calls"],
+    "identify_by": ["channel", "cedula", "phone"],
+    "variable_names": { "phone": ["numero_llamante"] }
+  },
+  "conversation": { "window": 8 }
+}
+```
+
+`retention` va de `1h` a `8760h` o de `1d` a `365d`. `use_in`: `inbound_messages`,
+`campaign_messages`, `inbound_calls`, `outbound_calls` (para no usarla, `enabled: false`).
+`identify_by`: `channel`, `cedula`, `phone`, `email`, `custom` (con `custom_label`, p. ej.
+«número de socio»). `variable_names`: hasta 5 nombres por dato que tu flujo ya manda.
 
 **Base de conocimiento:**
 - Los **archivos** (pdf, docx, txt, md, html) y los **textos** van completos al contexto del
@@ -203,9 +229,9 @@ en modo callback, y al terminar lo deja como estaba, salvo que pongas
   que **no** la haya usado en ese turno (p. ej. `bloquear_tarjeta` antes de que el cliente
   confirme). El disparador no devuelve trazas: la CLI lo comprueba en los logs de herramientas
   (permiso TOOL LOGS). Sin ese permiso el caso queda «no verificable» (aviso, no falla).
-- **Agente con lienzo:** las pruebas van al agente raíz y las herramientas de los subflows se
-  registran con el raíz, así que `called_tool`/`not_called_tool` en las pruebas del raíz ven lo
-  que hizo cada especialista dentro del lienzo. Con `flow` en la spec (o
+- **Agente con lienzo:** las pruebas van al agente raíz y la CLI busca las herramientas en los
+  registros del raíz y de sus especialistas, así que `called_tool`/`not_called_tool` en las
+  pruebas del raíz ven lo que hizo cada especialista dentro del lienzo. Con `flow` en la spec (o
   `"testing": { "show_tools": true }`) cada turno muestra sus herramientas y el handoff. Prueba el
   comportamiento en el raíz: un especialista se comporta distinto dentro del lienzo que suelto.
 
@@ -275,9 +301,13 @@ attractor flow apply lienzo.json                  # guarda flowData y flow_data 
 `flow get` agrega `"agent"` al JSON para que `flow apply` sepa a qué agente va (o pásalo como
 segundo argumento). `flow check` y `flow apply` comprueban que cada nombre en `allowedTools` de un
 subflow sea una acción de datos del especialista (`agentId`) o una herramienta de la plataforma
-que tenga activa (`query_data_table` con tablas, `search_knowledge` con KB, las de Maps con key).
-Un nombre que no existe da «La herramienta 'X' no está disponible en este agente» en ejecución y
-no deja rastro en los registros. `--no-publish` guarda sin publicar; `--force` aplica con errores.
+que ese especialista tenga activa (las de Maps con key, `search_knowledge` con KB,
+`registrar_callback` con callbacks, `recall_customer` con la memoria del cliente, las de cada
+integración…; la lista completa está en `lib/flow.mjs`). Cada subflow corre solo con las
+herramientas de su especialista: un nombre que no tiene se descarta sin avisar y el subflow no
+puede usarlo. La estructura (rutas, `fallbackRoute`, `workerName`, aristas, ciclos) la revisa la
+propia plataforma con `POST /api/prompt/flows/validate`. `--no-publish` guarda sin publicar;
+`--force` aplica con errores.
 
 ```bash
 attractor chat "Mi agente" --tools                # conversa por turnos, mismo user_id
@@ -286,14 +316,18 @@ attractor logs "Mi agente" --since 2h --errors    # registros de herramientas
 ```
 
 `chat` usa el disparador HTTP (versión publicada), lo enciende si hace falta y lo deja como
-estaba al salir. Cada turno muestra `status`, `handoff`, la conversación y la respuesta; con
+estaba al salir. Cada turno muestra `status`, si pidió pasar a una persona (`handoff`), la
+conversación y la respuesta; con
 `--tools`, las herramientas del turno con argumentos, errores y duración. `/nuevo` empieza otra
 conversación y `/salir` (o Ctrl+D) termina. También lee líneas por tubería:
 `printf "hola\nsí" | attractor chat "Mi agente"`.
 
 `logs` lee `GET /api/tool-logs` (permiso TOOL LOGS): `--since` acepta `30m`, `2h`, `1d` o una
-fecha ISO; `--tool`, `--errors`, `--limit` y `--json` filtran. Ojo: lo que hace un especialista
-dentro de un lienzo se registra con el agente **raíz**, no con el especialista.
+fecha ISO; `--tool`, `--errors`, `--limit` y `--json` filtran. Si el agente tiene lienzo, suma los
+registros de sus especialistas y marca de qué agente es cada uno (`--solo-raiz` para no hacerlo):
+en producción lo que hace un subflow queda con el raíz, pero el código de la plataforma lo llama
+con el especialista, así que la CLI consulta los dos. La memoria del cliente
+(`recall_customer`/`remember_customer`) no deja registros.
 
 ## Usarlo con Claude
 
@@ -345,7 +379,7 @@ Ver [`platform-usage.md`](skills/ai-agent-builder/references/platform-usage.md).
 
 Se configura en el panel:
 - agentes de voz en telefonía o salientes;
-- el `design_mode` del prompt (para que el agente use el lienzo debe estar en «hybrid» o «flow»);
+- skills, especialización y el resto del perfil del agente (de él, la spec solo maneja la memoria);
 - perfiles de autenticación de las acciones de datos. Créalos en el panel y referéncialos con
   `auth_profile`;
 - integraciones distintas de Google Maps y Web scraping (SMTP, Google Sheets, Slack, base de
