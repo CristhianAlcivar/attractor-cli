@@ -216,3 +216,81 @@ test("agentTools: lee el permiso de la acción y las instrucciones del especiali
   assert.equal(a.permissions.get("bloquear_tarjeta"), "WRITE");
   assert.equal(a.instructions, "Confirma antes de bloquear.");
 });
+
+// ---- herramientas de tablas según el acceso real
+
+test("tablas: upsert solo con una tabla visible read_write; sin permiso, «sin verificar»", async () => {
+  const { agentTools, visibleTables } = await import("../lib/flow.mjs");
+  const T = (code, access, extra = {}) => ({ dtb_code: code, dtb_name: code, dtb_agent_access: access, dtb_status: 1, ...extra });
+  assert.deepEqual(visibleTables([T("a", "read"), T("b", "none"), T("c", "read_write", { dtb_status: 0 })]).map((t) => t.dtb_code), ["a"]);
+  assert.deepEqual(visibleTables([T("a", "read"), T("b", "read_write")], { data_tables: ["a"] }).map((t) => t.dtb_code), ["a"], "answers.data_tables acota");
+  assert.equal(visibleTables(null), null);
+
+  const { api } = client(specialist());
+  const soloLectura = await agentTools(api, "esp-1", { loadTables: async () => [T("a", "read")] });
+  assert.ok(soloLectura.tools.has("query_data_table"));
+  assert.ok(!soloLectura.tools.has("upsert_data_table_row"));
+  const escritura = await agentTools(api, "esp-1", { loadTables: async () => [T("a", "read_write")] });
+  assert.ok(escritura.tools.has("upsert_data_table_row"));
+  assert.equal(escritura.unverified.size, 0);
+  const sinPermiso = await agentTools(api, "esp-1", { loadTables: async () => null });
+  assert.ok(sinPermiso.unverified.has("upsert_data_table_row") && sinPermiso.unverified.has("query_data_table"));
+
+  const flow = sub({}, undefined);
+  flow.nodes[0].subflow.allowedTools = ["upsert_data_table_row"];
+  const err = await validateFlow(api, flow, { readTools: () => agentTools(api, "esp-1", { loadTables: async () => [T("a", "read")] }), platform: false });
+  assert.ok(err.errors.some((e) => /upsert_data_table_row .*agent_access read_write/.test(e)), "tabla solo lectura: error");
+  const warn = await validateFlow(api, flow, { readTools: () => agentTools(api, "esp-1", { loadTables: async () => null }), platform: false });
+  assert.ok(!warn.errors.length);
+  assert.ok(warn.warnings.some((w) => /upsert_data_table_row sin verificar: .*DATA TABLES/.test(w)));
+  assert.deepEqual(warn.subflows[0].unverified, ["upsert_data_table_row"]);
+});
+
+// ---- memoria por defecto, ejemplos con datos reales y llamadas repetidas
+
+test("memoria del cliente por defecto: un aviso con el raíz y los especialistas sin política", async () => {
+  const { api } = client({});
+  const flow = sub({ allowedTools: [] });
+  const r = await validateFlow(api, flow, {
+    readTools: fakeTools({ memory: "default" }), rootCode: "root-1", readRootMemory: async () => null, platform: false,
+  });
+  assert.ok(r.warnings.some((w) => /Memoria del cliente encendida por defecto .* en el raíz, «BN · Emergencias».*attractor memory <agente> off/.test(w)));
+  const off = await validateFlow(api, flow, {
+    readTools: fakeTools({ memory: "off" }), rootCode: "root-1", readRootMemory: async () => ({ enabled: false }), platform: false,
+  });
+  assert.ok(!off.warnings.some((w) => /Memoria del cliente/.test(w)));
+  const unknown = await validateFlow(api, flow, { readTools: fakeTools({ memory: "unknown" }), platform: false });
+  assert.ok(!unknown.warnings.some((w) => /Memoria del cliente/.test(w)), "si no se pudo leer el perfil, no afirma nada");
+});
+
+test("ejemplos con datos reales: valores de la tabla o, sin tablas, nombres tras «por ejemplo»", async () => {
+  const { realValuesIn, exampleNamesIn } = await import("../lib/flow.mjs");
+  const rows = [{ agencia: "Agencia Solanda", barrio: "Solanda", telefono: "022345678" }, { agencia: "Agencia Norte", barrio: "Iñaquito" }];
+  assert.deepEqual(realValuesIn("Si el cliente dice que vive en solanda, busca la agencia.", rows), ["Solanda"]);
+  assert.deepEqual(realValuesIn("Pide el barrio del cliente.", rows), []);
+  assert.deepEqual(exampleNamesIn("Pide el barrio, por ejemplo «La Carolina». Atiende de Lunes a viernes; ej.: Lunes."), ["La Carolina"]);
+
+  const { api } = client({});
+  const withTables = await validateFlow(api, sub({ allowedTools: [] }), {
+    readTools: fakeTools({ instructions: "Ejemplo: el cliente vive en Solanda.", tables: [{ dtb_code: "t1" }] }),
+    readRows: async () => rows, platform: false,
+  });
+  assert.ok(withTables.warnings.some((w) => /traen datos reales de sus tablas \(«Solanda»\)/.test(w)));
+  const noTables = await validateFlow(api, sub({ allowedTools: [] }), {
+    readTools: fakeTools({ instructions: "Pide el barrio, por ejemplo Los Ceibos.", tables: null }), platform: false,
+  });
+  assert.ok(noTables.warnings.some((w) => /posibles ejemplos con datos concretos .*«Los Ceibos»/.test(w)));
+});
+
+test("calculate_route: avisa de las vueltas salvo que use compare_routes", async () => {
+  const { api } = client({});
+  const tools = fakeTools({ tools: new Set(["calculate_route", "compare_routes"]), instructions: "Busca la agencia más cercana." });
+  const solo = await validateFlow(api, sub({ allowedTools: ["calculate_route"] }), { readTools: tools, platform: false });
+  assert.ok(solo.warnings.some((w) => /calculate_route calcula UNA ruta .* 6 vueltas .*worker_no_result.*Agrega compare_routes/.test(w)));
+  const both = await validateFlow(api, sub({ allowedTools: ["calculate_route", "compare_routes"] }), { readTools: tools, platform: false });
+  assert.ok(!both.warnings.some((w) => /calculate_route calcula/.test(w)));
+  const flow = sub({ allowedTools: ["calculate_route"] });
+  flow.nodes[0].limits = { maxIterations: 12 };
+  const r = await validateFlow(api, flow, { readTools: tools, platform: false });
+  assert.ok(r.warnings.some((w) => /12 vueltas por turno/.test(w)));
+});

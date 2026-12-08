@@ -67,7 +67,11 @@ test("doctor nombra lo que falta y nunca imprime secretos", async () => {
 
 test("doctor: 403 en tablas explica qué permiso falta", async () => {
   const checks = await doctor({ "GET /api/data-tables": () => ({ status: 403, body: { success: false } }) });
-  assert.ok(checks.some((c) => c.area === "Tablas de datos" && /DATA TABLES/.test(c.detail)));
+  const perm = checks.find((c) => c.area === "Permiso DATA TABLES");
+  assert.ok(perm, "lo dice al inicio, como chequeo propio");
+  assert.match(perm.detail, /no puede leer las tablas de datos \(403\)/);
+  assert.match(perm.detail, /Agrega el módulo DATA TABLES/);
+  assert.ok(checks.indexOf(perm) < checks.findIndex((c) => c.area === "Agente"), "antes del agente");
 });
 
 test("doctor: sin el agente avisa que apply lo crea", async () => {

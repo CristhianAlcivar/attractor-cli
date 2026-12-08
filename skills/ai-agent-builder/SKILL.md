@@ -90,7 +90,9 @@ panel, enlázala por `code`.
 
 Para datos con forma de tabla (sucursales, tarifas, planes, horarios por sede), usa
 `data_tables` en vez de la KB: `{ name, csv, searchable_columns }`, o `{ code }` si la tabla ya
-existe en el panel. El agente busca filas por **coincidencia exacta** en `searchable_columns`:
+existe en el panel. Si el agente debe escribir en la tabla, pon `agent_access: "read_write"`
+(también con `code`: apply cambia el acceso de esa tabla, que es del workspace y vale para todos
+sus agentes); sin eso no recibe `upsert_data_table_row`. El agente busca filas por **coincidencia exacta** en `searchable_columns`:
 elige una columna normalizada (p. ej. `ciudad` en minúsculas y sin tildes) para filtrar, dile en
 `instructions` cómo escribir ese valor y deja que el modelo compare el resto de columnas al leer
 las filas. No pongas como columna de búsqueda un texto libre como la dirección.
@@ -261,6 +263,11 @@ iguales). Nodos: `router` (rutas con `description` y `targetNodeId`; `fallbackRo
 - **Copia de instrucciones en el nodo** (`agent.instructions`): tras cambiar un especialista,
   `attractor flow apply lienzo.json --refresh-agents`; si no, el editor puede escribir la copia
   vieja sobre el especialista. `flow check` avisa cuando difieren.
+- **Rutas**: para elegir entre varias agencias usa `compare_routes` (hasta 25 destinos en una
+  llamada), no `calculate_route` una por una: cada especialista tiene 6 vueltas por turno y al
+  agotarlas termina en `worker_no_result`.
+- **Ejemplos en las instrucciones**: usa marcadores (`<barrio>`, `<agencia>`), no datos reales
+  de las tablas; el modelo los repite como si los hubiera dicho el cliente.
 - **Confirmaciones**: no pongas en `requiresApproval` una herramienta cuya confirmación pide el
   propio especialista: sin un nodo `approval` que la conceda nunca se ejecuta (`flow check` lo
   marca como error). Prueba las acciones que piden «sí» con dos turnos y `called_tool` en el
@@ -283,7 +290,9 @@ iguales). Nodos: `router` (rutas con `description` y `targetNodeId`; `fallbackRo
   todas las conversaciones). Fíjala en la spec cuando importe: `retention` («30d», «12h»),
   `use_in`, `identify_by` (`channel`, `cedula`, `phone`, `email`, `custom` + `custom_label`) y
   `variable_names`. Si el agente maneja datos sensibles y no necesita recordar, apágala
-  (`enabled: false`). Vive en el perfil del agente y se aplica sin publicar.
+  (`enabled: false`). Vive en el perfil del agente y se aplica sin publicar. Se guarda por
+  organización: en un lienzo, apágala o configúrala en el raíz y en cada especialista
+  (`attractor memory <raíz> off --especialistas` la apaga en todos sin tocar prompt ni lienzo).
 - **Memoria de la conversación** (`memory.conversation.window`, 0–40): cuántos mensajes
   recientes ve el agente.
 - `hide_ids_from_ai: true` oculta cédulas y RUC al modelo (los ve como una ficha).

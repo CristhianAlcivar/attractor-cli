@@ -698,7 +698,7 @@ async function main() {
     if (!service) fail(`No existe el agente "${spec.name}" en este workspace.`);
   } else {
     if (FLOW) {
-      const check = await validateFlow(api, FLOW, { rootCode: service?.code });
+      const check = await validateFlow(api, FLOW, { rootCode: service?.code, workspace: WORKSPACE });
       for (const w of check.warnings) log(`⚠ Lienzo: ${w}`);
       for (const sf of check.subflows) {
         log(`· Lienzo: subflow «${sf.label}» → ${sf.agent}: ${sf.allowed.length} herramienta(s)${sf.missing.length ? `, ${sf.missing.length} no disponible(s)` : " disponibles"}`);

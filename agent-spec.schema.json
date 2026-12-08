@@ -203,7 +203,7 @@
         "searchable_columns": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "Columnas por las que el agente puede buscar (encabezado o clave). Coincidencia exacta: usa columnas normalizadas como ciudad. Por defecto, la primera." },
         "code": { "type": "string", "format": "uuid", "description": "Tabla ya creada en el panel: solo se enlaza al agente." },
         "description": { "type": "string" },
-        "agent_access": { "enum": ["read", "read_write"], "default": "read" }
+        "agent_access": { "enum": ["none", "read", "read_write"], "description": "Qué puede hacer el agente con la tabla: none (no la ve), read (query_data_table) o read_write (además upsert_data_table_row). Con code, apply cambia el acceso de la tabla existente; la tabla es del workspace, así que vale para todos los agentes que la usan. Sin code, por defecto read." }
       },
       "anyOf": [{ "required": ["code"] }, { "required": ["name", "csv"] }]
     },

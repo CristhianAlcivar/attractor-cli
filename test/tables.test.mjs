@@ -64,3 +64,42 @@ test("validateDataTablesSpec exige csv o code", () => {
   const errs = validateDataTablesSpec([{ name: "X" }]);
   assert.ok(errs.some((e) => /falta csv/.test(e)));
 });
+
+test("con code y agent_access distinto: cambia el acceso de la tabla y lo verifica", async () => {
+  const code = "11111111-2222-3333-4444-555555555555";
+  let access = "read";
+  const c = client({
+    "GET /api/data-tables": () => [{ dtb_code: code, dtb_name: "Bloqueos", dtb_agent_access: access }],
+    [`PUT /api/data-tables/${code}`]: (call) => { access = call.body.agent_access; return { dtb_code: code }; },
+  });
+  const plan = [];
+  const codes = await applyDataTables([{ code, agent_access: "read_write" }],
+    { ...ctx(c.api), mutate: (d, fn) => { plan.push(d); return fn(); }, sleep: async () => {} });
+  assert.deepEqual(codes, [code]);
+  assert.equal(access, "read_write");
+  assert.match(plan[0], /"Bloqueos": acceso del agente read → read_write .*todos los agentes/);
+  const put = c.calls.find((x) => x.method === "PUT");
+  assert.deepEqual(put.body, { agent_access: "read_write" }, "solo cambia el acceso");
+});
+
+test("con code y el mismo agent_access: no escribe", async () => {
+  const code = "11111111-2222-3333-4444-555555555555";
+  const c = client({ "GET /api/data-tables": () => [{ dtb_code: code, dtb_name: "Bloqueos", dtb_agent_access: "read_write" }] });
+  await applyDataTables([{ code, agent_access: "read_write" }], ctx(c.api));
+  assert.equal(c.calls.filter((x) => x.method !== "GET").length, 0);
+});
+
+test("sin permiso de tablas: enlaza por code y avisa que agent_access no se aplicó", async () => {
+  const code = "11111111-2222-3333-4444-555555555555";
+  const c = client({ "GET /api/data-tables": () => ({ status: 403, body: { success: false } }) });
+  const logs = [];
+  const codes = await applyDataTables([{ code, agent_access: "read_write" }], { ...ctx(c.api), log: (m) => logs.push(m) });
+  assert.deepEqual(codes, [code]);
+  assert.ok(logs.some((m) => /agent_access NO se aplicó a 1111/.test(m)));
+  assert.equal(c.calls.filter((x) => x.method !== "GET").length, 0);
+});
+
+test("validateDataTablesSpec acepta agent_access none", () => {
+  assert.deepEqual(validateDataTablesSpec([{ code: "11111111-2222-3333-4444-555555555555", agent_access: "none" }]), []);
+  assert.ok(validateDataTablesSpec([{ code: "11111111-2222-3333-4444-555555555555", agent_access: "write" }]).some((e) => /none, read o read_write/.test(e)));
+});

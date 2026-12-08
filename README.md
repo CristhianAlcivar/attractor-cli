@@ -43,7 +43,7 @@ rol con estos permisos:
 | SERVICE, PROMPT, CONFIGURATION, DATA ACTION | leer, crear, editar |
 | KNOWLEDGE | leer, crear |
 | PROVIDER, MODEL, WORKSPACES | leer |
-| DATA TABLES | leer, crear, editar (solo si la spec usa `data_tables`) |
+| DATA TABLES | leer, crear, editar (si la spec usa `data_tables`; leer también para comprobar `query_data_table`/`upsert_data_table_row` en el lienzo) |
 | TOOL LOGS | leer (opcional: `expect.called_tool`/`not_called_tool`, `attractor logs`, `chat --tools` y los timeouts en `doctor`) |
 | ANALYTICS | leer (opcional: `attractor trace` y `chat --trace`, el motivo técnico cuando falla un trabajador del lienzo) |
 | CHANNEL | leer (opcional: para `attractor channels`) |
@@ -126,7 +126,11 @@ que tu editor autocomplete y valide los campos.
 Todos los campos están descritos en [`agent-spec.schema.json`](agent-spec.schema.json).
 
 **Tablas de datos:** con `code` se enlaza una tabla del panel; sin él se busca por nombre y se
-crea o actualiza desde el archivo (máx. 5000 filas y 30 columnas). El agente busca por
+crea o actualiza desde el archivo (máx. 5000 filas y 30 columnas). `agent_access` (`none`,
+`read`, `read_write`) se aplica también a una tabla con `code`: apply cambia su acceso y lo
+muestra en el plan. La tabla es del workspace, así que el cambio vale para todos los agentes que
+la usan. El agente recibe `query_data_table` si ve alguna tabla y `upsert_data_table_row` solo
+si alguna que ve es `read_write`. El agente busca por
 **coincidencia exacta** en `searchable_columns`: usa una columna normalizada, como `ciudad` en
 minúsculas, y deja que el modelo compare el resto.
 
@@ -146,8 +150,19 @@ agente tampoco tiene key.
 
 **Memoria:** no va en el prompt sino en el perfil del agente (`/api/service/:code/profile`) y se
 aplica en vivo, sin publicar. Sin configurarla, la memoria del cliente ya está **encendida** (30
-días, en todas las conversaciones, reconociendo por todos los datos). La CLI solo toca lo que la
-spec trae y conserva el resto del perfil.
+días, en todas las conversaciones, reconociendo por todos los datos) y se guarda por
+organización: lo que recuerda un agente lo ven los demás. La CLI solo toca lo que la spec trae y
+conserva el resto del perfil.
+
+Para cambiar solo la memoria del cliente, sin correr `apply` ni tocar el prompt o el lienzo:
+
+```bash
+attractor memory "Mi agente"                          # estado
+attractor memory "Mi agente" off --especialistas      # apaga el raíz y los de su lienzo
+attractor memory "Mi agente" on --dry-run             # qué cambiaría
+```
+
+`off` apaga solo la memoria entre conversaciones; la de la conversación actual sigue igual.
 
 ```json
 "memory": {
@@ -266,7 +281,8 @@ attractor doctor mi-agente/spec.json
 ```
 
 Comprueba el token, el workspace, que el agente exista, el disparador HTTP, que cada acción y
-tabla exista y esté enlazada, las integraciones (si el agente tiene key de Maps, si tu variable
+tabla exista y esté enlazada (y si su acceso coincide con `agent_access`), si la aplicación API
+puede leer las tablas (permiso DATA TABLES), las integraciones (si el agente tiene key de Maps, si tu variable
 está definida y es válida, los dominios de scraping) y si hay cambios sin publicar. No imprime
 secretos: de keys y tokens solo dice el largo. Sale con `1` si hay algo que corregir.
 
@@ -313,7 +329,7 @@ puede usarlo. La estructura (rutas, `fallbackRoute`, `workerName`, aristas, cicl
 propia plataforma con `POST /api/prompt/flows/validate`. `--no-publish` guarda sin publicar;
 `--force` aplica con errores.
 
-Además, `flow check` avisa de tres casos que la plataforma no revisa:
+Además, `flow check` avisa de estos casos, que la plataforma no revisa:
 
 - **Copia de instrucciones vieja**: cada subflow guarda en `agent.instructions` una copia de las
   instrucciones de su especialista. La ejecución usa las del especialista, pero el editor muestra
@@ -327,6 +343,15 @@ Además, `flow check` avisa de tres casos que la plataforma no revisa:
   `permission` WRITE, DELETE o EXTERNAL_ACTION, o `upsert_data_table_row`) y su especialista pide
   confirmación, la pregunta cierra el turno y la herramienta corre en el turno del «sí».
   Pruébalo con dos turnos seguidos y `expect.called_tool` en el segundo.
+- **Memoria del cliente por defecto**: el raíz o un especialista sin política de memoria la tiene
+  encendida, y como se guarda por organización puede mezclar datos de clientes distintos.
+- **`calculate_route` sin `compare_routes`**: calcula una ruta por llamada y cada especialista
+  tiene 6 vueltas por turno (una herramienta por vuelta; `limits.maxIterations` del nodo lo sube
+  hasta 24). Comparar varias agencias agota las vueltas y termina en `worker_no_result`.
+  `compare_routes` compara hasta 25 destinos en una llamada.
+- **Ejemplos con datos reales en las instrucciones** (nombres de agencias, barrios): el modelo
+  los repite como si los hubiera dicho el cliente. Con permiso DATA TABLES compara con las filas
+  de sus tablas; sin él, busca nombres propios después de «por ejemplo» o «ej.».
 
 ```bash
 attractor chat "Mi agente" --tools                # conversa por turnos, mismo user_id

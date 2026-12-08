@@ -20,6 +20,7 @@
 //   attractor logs <agente> [--since 30m|2h|ISO] [--tool t] [--errors] [--limit N] [--json] [--solo-raiz]
 //   attractor trace <conversación> [--json] [--errors]       Traza de una conversación (por qué falló un trabajador)
 //   attractor trigger <agente> [status|off]                  Estado del disparador HTTP, o apagarlo
+//   attractor memory <agente> [status|on|off] [--especialistas] [--dry-run]   Memoria del cliente (solo el perfil)
 //
 // Sin dependencias: Node 18+.
 
@@ -35,9 +36,10 @@ import {
 } from "./profiles.mjs";
 import { listChannels, readAgent } from "./lib/api.mjs";
 import {
-  agentTools, cleanFlow, diffFlow, flowOf, orchestrates, refreshAgentCopies, sameFlow, saveFlow, specialistCodes, validateFlow,
+  cleanFlow, diffFlow, flowOf, orchestrates, refreshAgentCopies, sameFlow, saveFlow, specialistCodes, toolReader, validateFlow,
 } from "./lib/flow.mjs";
 import { connectClient, disableTrigger, ensureTrigger, findAgent } from "./lib/session.mjs";
+import { applyMemory, describeCustomerMemory } from "./lib/memory.mjs";
 import { TECHNICAL_FAILURE_RE, eventsSince, fetchTrace, formatTraceEvent, isFailure } from "./lib/trace.mjs";
 import { describeHandoff, triggerTurn } from "./lib/trigger.mjs";
 import { fetchToolLogs, formatToolLog, parseSince } from "./lib/toollogs.mjs";
@@ -55,7 +57,7 @@ const flag = (name) => {
 const VALUE_FLAGS = /^--(profile|url|client-id|search|workspace|runs|out|user|message|since|limit|tool)$/;
 const positional = () => rest.filter((a, i) => !a.startsWith("--") && !(i > 0 && VALUE_FLAGS.test(rest[i - 1])));
 
-const commands = { login, profiles, use, whoami, logout, apply, doctor, init, list, agents: list, channels, flow, chat, logs, trace, trigger, help };
+const commands = { login, profiles, use, whoami, logout, apply, doctor, init, list, agents: list, channels, flow, chat, logs, trace, trigger, memory, help };
 const run = commands[cmd] || help;
 run().catch((err) => {
   console.error(`✗ ${err.message}`);
@@ -349,7 +351,7 @@ function report(check) {
     const mark = sf.missing.length ? "✗" : "✓";
     console.log(`${mark} subflow «${sf.label}» → ${sf.agent}`);
     console.log(`    allowedTools: ${sf.allowed.join(", ") || "(ninguna)"}`);
-    console.log(`    disponibles:  ${sf.available.join(", ") || "(ninguna)"}`);
+    console.log(`    disponibles:  ${sf.available.map((t) => (sf.unverified?.includes(t) ? `${t} (sin verificar)` : t)).join(", ") || "(ninguna)"}`);
   }
   for (const w of check.warnings) console.log(`⚠ ${w}`);
   if (rest.includes("--verbose")) for (const i of check.infos) console.log(`· ${i}`);
@@ -359,10 +361,10 @@ function report(check) {
 
 async function flowCheck(file, agentName) {
   const { raw, flow: f } = readFlowFile(file);
-  const { api } = await session();
+  const { api, workspace } = await session();
   const name = agentName || raw.agent;
   const service = name ? await findAgent(api, name) : null;
-  const check = await validateFlow(api, f, { rootCode: service?.code });
+  const check = await validateFlow(api, f, { rootCode: service?.code, workspace: workspace?.code });
   report(check);
   if (service) {
     const { prompt } = await readAgent(api, service.code);
@@ -378,16 +380,12 @@ async function flowApply(file, agentName) {
   const name = agentName || raw.agent;
   if (!name) throw new Error("¿A qué agente? Pásalo como argumento o deja el campo \"agent\" que pone flow get.");
   const dry = rest.includes("--dry-run");
-  const { api } = await session();
+  const { api, workspace } = await session();
   const service = await findAgent(api, name);
   console.log(`· Agente: ${service.name} (${service.code})`);
 
-  // Una sola lectura por especialista para revisar y para refrescar las copias.
-  const cache = new Map();
-  const readTools = (code) => {
-    if (!cache.has(code)) cache.set(code, agentTools(api, code));
-    return cache.get(code);
-  };
+  // Una sola lectura por especialista (y de las tablas) para revisar y para refrescar las copias.
+  const readTools = toolReader(api, { workspace: workspace?.code });
   let f = original;
   if (rest.includes("--refresh-agents")) {
     const r = await refreshAgentCopies(original, readTools);
@@ -581,6 +579,43 @@ async function trigger() {
   show(fresh.integrations?.http_trigger);
 }
 
+// attractor memory <agente> [status|on|off]: solo la memoria del CLIENTE, en el perfil del agente
+// (GET/PUT /api/service/:code/profile). No toca el prompt ni el lienzo y no hace falta publicar.
+// La memoria de la conversación (mensajes recientes) no se toca.
+async function memory() {
+  const [name, action = "status"] = positional();
+  if (!name || !["status", "on", "off"].includes(action)) {
+    throw new Error("Uso: attractor memory <agente> [status|on|off] [--especialistas] [--dry-run]");
+  }
+  const { api } = await session();
+  const service = await findAgent(api, name);
+  const { codes, names } = rest.includes("--especialistas") ? await withSpecialists(api, service) : { codes: [service.code], names: new Map([[service.code, service.name]]) };
+  const dry = rest.includes("--dry-run");
+  let failed = 0;
+  for (const code of codes) {
+    const label = names.get(code) || code;
+    try {
+      if (action === "status") {
+        const p = (await api("GET", `/service/${code}/profile`))?.profile?.memoryPolicy || {};
+        const conv = p.conversation?.window != null ? `; conversación: ${p.conversation.enabled === false ? "apagada" : `${p.conversation.window} mensajes`}` : "";
+        console.log(`${p.customer?.enabled === false ? "○" : "●"} ${label}: ${describeCustomerMemory(p.customer)}${conv}`);
+        continue;
+      }
+      const changes = await applyMemory(api, code, { customer: { enabled: action === "on" } }, {
+        log: () => {},
+        mutate: async (desc, write) => (dry ? console.log(`  → ${label}: ${desc}`) : write()),
+      });
+      if (!changes.length) console.log(`· ${label}: ya estaba ${action === "on" ? "encendida" : "apagada"}`);
+      else if (!dry) console.log(`✓ ${label}: memoria del cliente ${action === "on" ? "encendida" : "apagada"} (en vivo, sin publicar)`);
+    } catch (e) {
+      failed++;
+      console.log(`✗ ${label}: ${e.status === 403 ? "sin permiso para leer o guardar el perfil del agente (módulo SERVICE)" : e.message}`);
+    }
+  }
+  if (dry && action !== "status") console.log("\nSimulación (--dry-run): no se escribió nada.");
+  if (failed) process.exit(1);
+}
+
 async function init() {
   const [dir = "."] = positional();
   const target = resolve(dir);
@@ -634,6 +669,10 @@ async function help() {
                                             herramientas y el motivo técnico de cada fallo
                                             (requiere ANALYTICS en el rol de la aplicación)
   attractor trigger <agente> [status|off]   Estado del disparador HTTP, o apagarlo
+  attractor memory <agente> [status|on|off] [--especialistas] [--dry-run]
+                                            Memoria del cliente (entre conversaciones). Solo
+                                            cambia el perfil: no toca prompt ni lienzo y no
+                                            publica; --especialistas incluye los del lienzo
 
 Credenciales: con --profile manda ese perfil. Sin él: variables ATTRACTOR_*, .env junto a la
 spec, ATTRACTOR_PROFILE o el perfil por defecto (${CONFIG_FILE}).`);

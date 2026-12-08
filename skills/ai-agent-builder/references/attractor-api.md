@@ -119,7 +119,13 @@ guardada) y solo avisa; es error si el agente no tiene key.
   las filas.
 - **403 en `/api/data-tables`**: el rol de la aplicación API no tiene el módulo DATA TABLES. Dale
   leer/crear/editar, o crea la tabla en el panel (Tablas de datos → Importar CSV) y ponla en la
-  spec con `code`.
+  spec con `code`. Sin leer tablas, la CLI no puede saber si un agente recibe
+  `query_data_table`/`upsert_data_table_row` (las marca «sin verificar») ni cambiar
+  `agent_access` de una tabla con `code` (avisa). `attractor doctor` lo dice al inicio.
+- **Acceso de una tabla**: `PUT /api/data-tables/:code { agent_access: none|read|read_write }`.
+  El agente ve las tablas activas del workspace con acceso distinto de `none` (si
+  `answers.data_tables` tiene códigos, solo esas); `query_data_table` si ve alguna,
+  `upsert_data_table_row` si alguna es `read_write`.
 
 ### Verificación de lo enlazado
 
@@ -237,7 +243,11 @@ nombra y termina con código 2.
   useIn: [inbound_messages|campaign_messages|inbound_calls|outbound_calls], identifierKeys:
   { cedula|phone|email|custom: [≤5 nombres de ≤40] } }`; `memoryPolicy.conversation = {
   enabled, window 0–40 }`. Sin perfil: memoria del cliente encendida, 30 días, todo. Se lee en
-  vivo (no hace falta publicar).
+  vivo (no hace falta publicar). El store es por ORGANIZACIÓN (`cm_ident`/`cm_facts` en
+  agents-ai): lo recordado por un agente lo ven los demás de la organización.
+- **Vueltas del trabajador**: `ORCH_WORKER_TOOL_LOOPS` = 6 (node `limits.maxIterations`, tope
+  24), una herramienta por vuelta (`parallel_tool_calls=False`). Si se agotan sin
+  `submit_worker_result` ni texto, el resultado es `worker_no_result`.
 - **En `answers` del prompt**: `callbacks`, `channel_handoff`, `knowledge_graph {enabled,
   context}` (en vivo), `messaging_idle_followup_enabled|_hours (1–168)|_message` (WhatsApp y
   Telegram), `humanized_chat` (WhatsApp), `hide_ids_from_ai`, `trace_enabled`, `secure_flows`.
