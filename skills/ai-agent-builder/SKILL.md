@@ -249,7 +249,8 @@ API en `references/attractor-api.md`.
 
 El lienzo vive en el prompt del agente raíz (`answers.flowData` y `answers.flow_data`, siempre
 iguales). Nodos: `router` (rutas con `description` y `targetNodeId`; `fallbackRoute` obligatorio; el
-router va a `targetNodeId`, no a la arista: `flow apply` los sincroniza desde las aristas y `flow check` avisa),
+router va a `targetNodeId`, no a la arista: `flow apply` los sincroniza desde las aristas y `flow check` avisa;
+una ruta que solo vale en cierto estado lleva `requires`, p. ej. `"shared.cliente_valido == true"`, no un «solo si» en la descripción),
 `subflow` (llama a un agente especialista por `agentId`, con `workerName` en snake_case,
 `allowedTools`, `inputMapping`/`outputMapping`, `returnNodeId`), `condition`, `transfer`,
 `question`, `farewell` y otros. La plataforma orquesta si hay algún `router` o `subflow`

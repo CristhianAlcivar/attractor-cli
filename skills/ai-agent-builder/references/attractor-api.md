@@ -211,7 +211,13 @@ nombra y termina con código 2.
   `priority`. Cambiar `edges[].to` sin tocar la ruta deja el router yendo al nodo viejo; la
   plataforma no lo detecta y su error «La ruta 'X' no tiene nodo destino» se refiere a
   `targetNodeId`. `flow apply` y `apply` copian el destino de la arista a la ruta (y al archivo).
-- **Nodos**: `router.routes[] = { key, description, priority, targetNodeId }`,
+- **`routes[].requires`** («solo si», agents-ai): expresión como `condition`
+  (`"shared.cliente_valido == true"`). Mientras no se cumpla la ruta no existe: ni condición, ni
+  clasificador, ni origen de anuncio, ni voz. Falla cerrado: si no se puede evaluar, la ruta
+  queda bloqueada. En el `fallbackRoute` se ignora. El validador de la plataforma
+  (service-service) no lo revisa; `flow check` sí. Una descripción que dice «solo si» no
+  bloquea nada: el clasificador puede elegir la ruta igual.
+- **Nodos**: `router.routes[] = { key, description, priority, targetNodeId, condition, requires }`,
   `router.fallbackRoute`, `router.confidenceThreshold`, `router.extractableVariables`;
   `subflow = { agentId, agentName, workerName, objective, allowedTools, inputMapping,
   outputMapping, returnMode, returnNodeId, timeoutSeconds, maxRetries, ... }`;

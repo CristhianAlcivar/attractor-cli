@@ -336,6 +336,12 @@ propia plataforma con `POST /api/prompt/flows/validate`. `--no-publish` guarda s
 
 Además, `flow check` avisa de estos casos, que la plataforma no revisa:
 
+- **`requires` («solo si») de una ruta**: la ruta no existe mientras no se cumpla. Lo aplica
+  agents-ai, pero `POST /api/prompt/flows/validate` no lo revisa. La CLI avisa si la expresión no
+  se puede evaluar (con la gramática de `condition_eval.py`: `shared.x == true`, `has()`,
+  `any_of()`, `and`/`or`/`not`…), porque entonces la ruta queda bloqueada siempre. También avisa si
+  está en la ruta de respaldo (ahí se ignora) o si la descripción dice «solo si» y la ruta no
+  tiene `requires`.
 - **Ruta y arista a nodos distintos**: el router va a `routes[].targetNodeId`, no a la arista
   (el editor las enlaza por `condition` = `key` de la ruta, o por `priority`). Si cambias
   `edges[].to`, `flow apply` (y `apply` con `spec.flow`) copia el nuevo destino a la ruta y al

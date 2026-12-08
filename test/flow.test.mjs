@@ -313,16 +313,21 @@ test("rutas: targetNodeId se toma de la arista (por condition o priority) y se a
   assert.equal(flow.nodes[0].router.routes[0].targetNodeId, "n2", "no toca el original");
   assert.deepEqual(r.issues, []);
 
-  // Por priority cuando la condition no es una key y ninguna ruta va a ese nodo.
+  // Por priority solo si la arista no tiene condition y ninguna ruta va a ese nodo.
   const byPrio = structuredClone(flow);
-  byPrio.edges = [{ id: "e5", from: "n1", to: "n4", priority: 1, condition: "lo demás" }];
+  byPrio.edges = [{ id: "e5", from: "n1", to: "n4", priority: 1 }];
   assert.equal(syncRouterTargets(byPrio).changes[0].key, "menu");
+  byPrio.edges = [{ id: "e5", from: "n1", to: "n4", priority: 1, condition: "lo demás" }];
+  const named = syncRouterTargets(byPrio);
+  assert.deepEqual(named.changes, [], "una condition que no es ruta no se enlaza por priority");
+  assert.match(named.issues[0], /e5 tiene condition «lo demás», que no es ninguna ruta/);
 
-  // Arista sin ruta: aviso.
+  // Condition que no es ruta: aviso aunque otra ruta ya llegue a ese nodo.
   const orphan = structuredClone(FLOW);
-  orphan.nodes.push({ id: "n4", type: "question", label: "otro", options: ["b"] });
-  orphan.edges.push({ id: "e7", from: "n1", to: "n4", condition: "pagos" });
-  assert.match(syncRouterTargets(orphan).issues[0], /e7 \(condition «pagos»\) no corresponde a ninguna ruta/);
+  orphan.edges.push({ id: "e7", from: "n1", to: "n2", condition: "pagos" });
+  assert.match(syncRouterTargets(orphan).issues[0], /e7 tiene condition «pagos», que no es ninguna ruta \(emergencias, menu\)/);
+  // Sin condition y con destino ya cubierto por una ruta: sin aviso.
+  assert.deepEqual(syncRouterTargets(FLOW).issues, []);
 
   const { api } = client(specialist());
   const check = await validateFlow(api, flow, { platform: false });
@@ -339,4 +344,33 @@ test("ruta sin targetNodeId: el error nombra el campo (local y de la plataforma)
   });
   const check = await validateFlow(api, flow);
   assert.ok(check.errors.some((e) => /no tiene nodo destino\. Falta router\.routes\[\]\.targetNodeId/.test(e)));
+});
+
+test("requires («solo si»): expresión inválida, en el respaldo, o «solo si» sin requires", async () => {
+  const { conditionProblem } = await import("../lib/condition.mjs");
+  assert.equal(conditionProblem("shared.cliente_valido == true and not has(shared.bloqueo)"), null);
+  assert.equal(conditionProblem("any_of(shared.intencion, 'agencia', 'mi_tarjeta')"), null);
+  assert.match(conditionProblem("cliente_valido == true"), /¿quisiste decir shared\.cliente_valido\?/);
+  assert.match(conditionProblem("shared.a && shared.b"), /usa «and»/);
+  assert.match(conditionProblem("shared.a = 1"), /usa «==»/);
+  assert.match(conditionProblem("foo(shared.a)"), /función no permitida: foo/);
+  assert.match(conditionProblem("shared.a + 1 > 2"), /aritmética/);
+
+  const flow = structuredClone(FLOW);
+  flow.nodes[0].router.routes[0].requires = "cliente_valido == true";
+  flow.nodes[0].router.routes[1].requires = "shared.x == 1"; // menu es el respaldo
+  let { warnings } = validateFlowShape(flow);
+  assert.ok(warnings.some((w) => /requires de la ruta «emergencias» no se puede evaluar .*BLOQUEADA/.test(w)));
+  assert.ok(warnings.some((w) => /«menu» es la de respaldo .* se ignora/.test(w)));
+
+  delete flow.nodes[0].router.routes[0].requires;
+  flow.nodes[0].router.routes[0].description = "Robo, SOLO si el cliente ya está autenticado";
+  ({ warnings } = validateFlowShape(flow));
+  assert.ok(warnings.some((w) => /dice «solo si», pero la ruta no tiene requires/.test(w)));
+
+  // Con la validación de la plataforma (que no revisa requires) el aviso sale igual.
+  const { api } = client({ ...specialist(), "POST /api/prompt/flows/validate": () => ({ issues: [] }) });
+  const check = await validateFlow(api, flow);
+  assert.equal(check.source, "plataforma");
+  assert.ok(check.warnings.some((w) => /dice «solo si»/.test(w)));
 });
