@@ -294,3 +294,49 @@ test("calculate_route: avisa de las vueltas salvo que use compare_routes", async
   const r = await validateFlow(api, flow, { readTools: tools, platform: false });
   assert.ok(r.warnings.some((w) => /12 vueltas por turno/.test(w)));
 });
+
+test("rutas: targetNodeId se toma de la arista (por condition o priority) y se avisa", async () => {
+  const { syncRouterTargets } = await import("../lib/flow.mjs");
+  const flow = structuredClone(FLOW);
+  flow.nodes.push({ id: "n4", type: "question", label: "otro", options: ["b"] });
+  flow.nodes[0].router.routes[0].priority = 0;
+  flow.nodes[0].router.routes[1].priority = 1;
+  flow.edges = [
+    { id: "e1", from: "n1", to: "n4", condition: "emergencias" }, // cambiada: la ruta sigue en n2
+    { id: "e9", from: "n1", to: "n3", priority: 1, condition: "menu (fallback)" },
+    { id: "e8", from: "n1", to: "n2", condition: "error" }, // especial: no cuenta
+    { id: "e2", from: "n2", to: "n1" },
+  ];
+  const r = syncRouterTargets(flow);
+  assert.deepEqual(r.changes, [{ nodeId: "n1", key: "emergencias", edgeId: "e1", from: "n2", to: "n4" }]);
+  assert.equal(r.flow.nodes[0].router.routes[0].targetNodeId, "n4");
+  assert.equal(flow.nodes[0].router.routes[0].targetNodeId, "n2", "no toca el original");
+  assert.deepEqual(r.issues, []);
+
+  // Por priority cuando la condition no es una key y ninguna ruta va a ese nodo.
+  const byPrio = structuredClone(flow);
+  byPrio.edges = [{ id: "e5", from: "n1", to: "n4", priority: 1, condition: "lo demás" }];
+  assert.equal(syncRouterTargets(byPrio).changes[0].key, "menu");
+
+  // Arista sin ruta: aviso.
+  const orphan = structuredClone(FLOW);
+  orphan.nodes.push({ id: "n4", type: "question", label: "otro", options: ["b"] });
+  orphan.edges.push({ id: "e7", from: "n1", to: "n4", condition: "pagos" });
+  assert.match(syncRouterTargets(orphan).issues[0], /e7 \(condition «pagos»\) no corresponde a ninguna ruta/);
+
+  const { api } = client(specialist());
+  const check = await validateFlow(api, flow, { platform: false });
+  assert.ok(check.warnings.some((w) => /ruta «emergencias»: targetNodeId va a n2 pero su arista e1 va a n4/.test(w)));
+});
+
+test("ruta sin targetNodeId: el error nombra el campo (local y de la plataforma)", async () => {
+  const flow = structuredClone(FLOW);
+  delete flow.nodes[0].router.routes[0].targetNodeId;
+  assert.ok(validateFlowShape(flow).errors.some((e) => /falta router\.routes\[\]\.targetNodeId/.test(e)));
+  const { api } = client({
+    ...specialist(),
+    "POST /api/prompt/flows/validate": () => ({ issues: [{ code: "route_without_target", severity: "error", message: "La ruta 'emergencias' no tiene nodo destino.", nodeId: "n1" }] }),
+  });
+  const check = await validateFlow(api, flow);
+  assert.ok(check.errors.some((e) => /no tiene nodo destino\. Falta router\.routes\[\]\.targetNodeId/.test(e)));
+});

@@ -166,6 +166,21 @@
       "properties": {
         "runs": { "type": "integer", "minimum": 1, "maximum": 10, "default": 1, "description": "Corridas de la suite (--runs lo sobrescribe). Cada corrida usa una conversación nueva." },
         "show_tools": { "type": "boolean", "description": "Muestra las herramientas usadas en cada turno (de GET /api/tool-logs), aunque el caso no tenga called_tool. Por defecto true si el agente tiene lienzo. Se buscan en los registros del raíz y de sus especialistas." },
+        "reset_tables": {
+          "type": "array",
+          "description": "Tablas de datos que vuelven a las filas de un archivo antes de cada corrida de pruebas. Para agentes que escriben en ellas (upsert_data_table_row): sin esto, lo que escribió una corrida cambia la siguiente. No enlaza la tabla al agente; usa las columnas que ya tiene. Exige el permiso DATA TABLES (leer y editar); sin él se avisa y las pruebas siguen.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "code": { "type": "string", "format": "uuid" },
+              "name": { "type": "string" },
+              "csv": { "type": "string", "description": "Archivo (relativo a la spec) con las filas iniciales: csv, tsv o xlsx." }
+            },
+            "required": ["csv"],
+            "anyOf": [{ "required": ["code"] }, { "required": ["name"] }]
+          }
+        },
         "pass_threshold": { "type": "number", "exclusiveMinimum": 0, "default": 0.6667, "description": "Mínimo para que un caso pase: fracción de las corridas (por defecto 2 de 3) o número de corridas." },
         "voice": {
           "type": "object",

@@ -206,6 +206,11 @@ nombra y termina con código 2.
   entre flujos publicados por código de prompt). `POST /api/service/:code/publish` no valida.
 - **design_mode** (`prompt` | `hybrid` | `flow`) es del editor: agents-ai orquesta si hay algún
   nodo `router` o `subflow`.
+- **Rutas y aristas**: el router decide SOLO con `routes[].targetNodeId`. La arista que sale del
+  router es la que dibuja el editor y se enlaza con su ruta por `condition` (= `key`) o por
+  `priority`. Cambiar `edges[].to` sin tocar la ruta deja el router yendo al nodo viejo; la
+  plataforma no lo detecta y su error «La ruta 'X' no tiene nodo destino» se refiere a
+  `targetNodeId`. `flow apply` y `apply` copian el destino de la arista a la ruta (y al archivo).
 - **Nodos**: `router.routes[] = { key, description, priority, targetNodeId }`,
   `router.fallbackRoute`, `router.confidenceThreshold`, `router.extractableVariables`;
   `subflow = { agentId, agentName, workerName, objective, allowedTools, inputMapping,

@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createClient } from "../lib/api.mjs";
-import { applyDataTables, loadTable, validateDataTablesSpec } from "../lib/tables.mjs";
+import { applyDataTables, loadTable, restoreTableRows, validateDataTablesSpec, validateResetTables } from "../lib/tables.mjs";
 import { mockFetch, noSleep } from "./mock-fetch.mjs";
 
 const dir = mkdtempSync(join(tmpdir(), "attractor-tables-"));
@@ -102,4 +102,26 @@ test("sin permiso de tablas: enlaza por code y avisa que agent_access no se apli
 test("validateDataTablesSpec acepta agent_access none", () => {
   assert.deepEqual(validateDataTablesSpec([{ code: "11111111-2222-3333-4444-555555555555", agent_access: "none" }]), []);
   assert.ok(validateDataTablesSpec([{ code: "11111111-2222-3333-4444-555555555555", agent_access: "write" }]).some((e) => /none, read o read_write/.test(e)));
+});
+
+test("testing.reset_tables: devuelve las filas a las del archivo con las columnas de la tabla", async () => {
+  writeFileSync(join(dir, "clientes.csv"), "Cédula,Estado crédito\n1712345678,activa\n0923456781,activa\n");
+  const columns = [{ key: "cedula", label: "cedula", type: "text", is_key: true }, { key: "tarjeta_credito_estado", label: "Estado crédito", type: "text" }];
+  let rows = [{ cedula: "1712345678", tarjeta_credito_estado: "bloqueada" }, { cedula: "0923456781", tarjeta_credito_estado: "activa" }];
+  const c = client({
+    "GET /api/data-tables": () => [{ dtb_code: "11111111-2222-3333-4444-555555555555", dtb_name: "bn_demo_clientes", dtb_columns: columns }],
+    "GET /api/data-tables/:id/rows": () => ({ rows: rows.map((d) => ({ dtr_data: d })), total: rows.length }),
+    "POST /api/data-tables/:id/rows": (req) => { rows = req.body.rows; return { inserted: rows.length }; },
+  });
+  const args = { code: "11111111-2222-3333-4444-555555555555", file: "clientes.csv", specDir: dir, workspace: "ws-1" };
+  const r = await restoreTableRows(c.api, args);
+  assert.deepEqual(r, { name: "bn_demo_clientes", changed: true, before: 2, rows: 2 });
+  assert.equal(rows[0].tarjeta_credito_estado, "activa");
+  assert.equal(c.calls.find((x) => x.method === "POST").body.mode, "replace");
+  assert.equal((await restoreTableRows(c.api, args)).changed, false, "igual al archivo: no escribe");
+
+  writeFileSync(join(dir, "otro.csv"), "cedula,saldo\n1,2\n");
+  await assert.rejects(restoreTableRows(c.api, { ...args, file: "otro.csv" }), /no están en la tabla «bn_demo_clientes»: saldo/);
+  assert.deepEqual(validateResetTables([{ code: args.code }]), ["testing.reset_tables[0]: falta csv, el archivo con las filas iniciales"]);
+  assert.deepEqual(validateResetTables([{ code: args.code, csv: "clientes.csv" }]), []);
 });

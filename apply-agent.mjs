@@ -27,7 +27,7 @@
 // Sin dependencias: Node 18+ (fetch, FormData y Blob nativos).
 
 import { readFile } from "node:fs/promises";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import { applyProfileToEnv, normalizeBaseUrl } from "./profiles.mjs";
@@ -38,13 +38,13 @@ import {
 import { writeVerified, mergeIntegrations, subsetDiff } from "./lib/write.mjs";
 import { applyMemory, memoryPolicyFromSpec, validateMemorySpec } from "./lib/memory.mjs";
 import { validateIntegrationsSpec, resolveIntegrations, diffIntegrations } from "./lib/integrations.mjs";
-import { applyDataTables, loadTable, validateDataTablesSpec } from "./lib/tables.mjs";
+import { applyDataTables, loadTable, restoreTableRows, validateDataTablesSpec, validateResetTables } from "./lib/tables.mjs";
 import { verifyLinks } from "./lib/verify.mjs";
 import { parseArgs } from "./lib/args.mjs";
 import { createVoiceRunner, DEFAULT_PIPER_URL } from "./lib/voice.mjs";
 import { createToolLogLookup, runSuite, triggerPlan, DEFAULT_PASS_THRESHOLD } from "./lib/testing.mjs";
 import { triggerTurn as callTrigger } from "./lib/trigger.mjs";
-import { cleanFlow, diffFlow, flowOf, orchestrates, sameFlow, specialistCodes, validateFlow, validateFlowShape } from "./lib/flow.mjs";
+import { cleanFlow, describeRouteSync, diffFlow, flowOf, orchestrates, sameFlow, specialistCodes, syncRouterTargets, validateFlow, validateFlowShape } from "./lib/flow.mjs";
 import { readAgent } from "./lib/api.mjs";
 
 const { flags, positional } = parseArgs(process.argv.slice(2), ["profile", "runs"]);
@@ -98,7 +98,20 @@ const TESTS = normalizeTests(spec);
 const MEMORY = memoryPolicyFromSpec(spec.memory);
 const describeMemorySpec = () => JSON.stringify(spec.memory);
 // Lienzo (spec.flow = ruta a un JSON como el que da `attractor flow get`).
-const FLOW = spec.flow ? cleanFlow(JSON.parse(readFileSync(resolve(specDir, spec.flow), "utf8"))) : null;
+// El router decide con routes[].targetNodeId: se toma de la arista que se ve en el editor, y el
+// archivo se actualiza (salvo --dry-run) para que no vuelva el destino viejo.
+function loadFlow(file) {
+  const raw = JSON.parse(readFileSync(file, "utf8"));
+  const sync = syncRouterTargets(cleanFlow(raw));
+  if (!sync.changes.length) return sync.flow;
+  console.log(`· Lienzo: rutas sincronizadas con sus aristas:\n    ${sync.changes.map(describeRouteSync).join("\n    ")}`);
+  if (!DRY_RUN) {
+    writeFileSync(file, JSON.stringify(raw.agent ? { agent: raw.agent, ...sync.flow } : sync.flow, null, 2) + "\n");
+    console.log(`· ${spec.flow} actualizado`);
+  }
+  return sync.flow;
+}
+const FLOW = spec.flow ? loadFlow(resolve(specDir, spec.flow)) : null;
 if (FLOW) {
   const shape = validateFlowShape(FLOW);
   for (const w of shape.warnings) console.log(`⚠ Lienzo: ${w}`);
@@ -658,6 +671,29 @@ function voiceRunner() {
   });
 }
 
+// testing.reset_tables: las filas vuelven a las del archivo antes de cada corrida (no enlaza la
+// tabla al agente). Si falla (p. ej. sin permiso DATA TABLES) se avisa una vez y las pruebas siguen.
+const RESETS = spec.testing?.reset_tables || [];
+let resetBroken = false;
+async function resetTables() {
+  if (resetBroken) return;
+  for (const t of RESETS) {
+    const file = t.csv;
+    const label = t.name || t.code;
+    try {
+      const r = await restoreTableRows(api, { code: t.code, name: t.name, file, specDir, workspace: WORKSPACE });
+      log(r.changed
+        ? `· Tabla «${r.name}» restaurada desde ${file} antes de las pruebas (${r.before} → ${r.rows} filas)`
+        : `· Tabla «${r.name}»: ya está como ${file}`);
+    } catch (err) {
+      resetBroken = true;
+      log(`⚠ No pude restaurar la tabla ${label} desde ${file}: ${err.message}`);
+      log("  Restáurala a mano en el panel antes de correr las pruebas: las que dependen de esos datos pueden fallar.");
+      return;
+    }
+  }
+}
+
 async function runTests(serviceCode, token, voice) {
   const runs = Number(flags.runs ?? spec.testing?.runs ?? 1);
   const flow = FLOW || flowOf((await readAgent(api, serviceCode).catch(() => ({})))?.prompt);
@@ -674,6 +710,7 @@ async function runTests(serviceCode, token, voice) {
     // Se buscan en el raíz y en los especialistas del lienzo (ver lib/toollogs.mjs).
     lookupTools: createToolLogLookup(api, { serviceCodes: [serviceCode, ...specialistCodes(flow)], sleep: (ms) => new Promise((r) => setTimeout(r, ms)) }),
     newUserId: () => `prueba-${randomBytes(4).toString("hex")}`,
+    beforeRun: RESETS.length ? () => resetTables() : null,
     agentName: spec.name,
     log,
   });
@@ -754,7 +791,7 @@ async function main() {
 
   if (DRY_RUN) {
     log(plan.length ? `\n${plan.length} cambio(s) pendiente(s).` : "\nLa plataforma ya coincide con la spec.");
-    if (TESTS.length) log(`Al aplicar se correrían ${TESTS.length} prueba(s).`);
+    if (TESTS.length) log(`Al aplicar se correrían ${TESTS.length} prueba(s)${RESETS.length ? `, antes restaurando ${RESETS.map((t) => t.name || t.code).join(", ")}` : ""}.`);
     return;
   }
 
@@ -932,7 +969,7 @@ function validateSpec(s) {
   if (testing !== undefined) {
     if (!testing || typeof testing !== "object") errors.push("testing debe ser un objeto");
     else {
-      for (const k of Object.keys(testing)) if (!["runs", "pass_threshold", "voice", "show_tools"].includes(k)) errors.push(`testing.${k}: campo desconocido`);
+      for (const k of Object.keys(testing)) if (!["runs", "pass_threshold", "voice", "show_tools", "reset_tables"].includes(k)) errors.push(`testing.${k}: campo desconocido`);
       const v = testing.voice;
       if (v !== undefined) {
         const keys = ["enabled", "piper_url", "voice", "speed", "stt_url_env", "language", "out_dir", "strict"];
@@ -944,6 +981,7 @@ function validateSpec(s) {
           if (v.stt_url_env !== undefined && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(v.stt_url_env)) errors.push("testing.voice.stt_url_env es el nombre de una variable de entorno");
         }
       }
+      errors.push(...validateResetTables(testing.reset_tables, { exists: (f) => existsSync(resolve(specDir, f)) }));
       if (testing.show_tools !== undefined && typeof testing.show_tools !== "boolean") errors.push("testing.show_tools es true o false");
       if (testing.runs !== undefined && !(Number.isInteger(testing.runs) && testing.runs >= 1 && testing.runs <= 10)) errors.push("testing.runs es un entero de 1 a 10");
       if (testing.pass_threshold !== undefined && !(Number(testing.pass_threshold) > 0)) errors.push("testing.pass_threshold es una fracción (0.67) o un número de corridas (2)");

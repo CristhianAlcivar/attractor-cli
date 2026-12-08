@@ -121,7 +121,7 @@ que tu editor autocomplete y valide los campos.
 | `humanized_chat`, `hide_ids_from_ai`, `trace_enabled` | Respuestas en varias burbujas (WhatsApp), ocultar cédulas/RUC al modelo, traza detallada |
 | `knowledge_graph`, `callbacks`, `channel_handoff`, `idle_followup` | Grafo de conocimiento, devolución de llamadas y aviso al equipo, cambio de canal, seguimiento si el cliente no responde |
 | `tests` | Casos con `expect`: `contains`, `contains_any`, `not_contains`, `matches`, `refuses`, `max_chars`, `called_tool`, `not_called_tool`, `max_seconds`; `new_conversation` por caso |
-| `testing` | `runs`, `pass_threshold` (por defecto 2 de 3), `show_tools` y `voice` (pruebas con Piper) |
+| `testing` | `runs`, `pass_threshold` (por defecto 2 de 3), `show_tools`, `reset_tables` y `voice` (pruebas con Piper) |
 
 Todos los campos están descritos en [`agent-spec.schema.json`](agent-spec.schema.json).
 
@@ -253,6 +253,11 @@ anterior).
   pruebas del raíz ven lo que hizo cada especialista dentro del lienzo. Con `flow` en la spec (o
   `"testing": { "show_tools": true }`) cada turno muestra sus herramientas y el handoff. Prueba el
   comportamiento en el raíz: un especialista se comporta distinto dentro del lienzo que suelto.
+- **Agente que escribe en una tabla** (`upsert_data_table_row`): lo que escribe una corrida lo ve
+  la siguiente (p. ej. la tarjeta ya figura bloqueada). `testing.reset_tables:
+  [{ "code": "<uuid>", "csv": "clientes.csv" }]` devuelve sus filas a las del archivo antes de
+  cada corrida, sin enlazar la tabla al agente. Exige DATA TABLES (leer y editar); sin él avisa y
+  las pruebas siguen.
 
 ### Pruebas por voz con Piper
 
@@ -331,6 +336,11 @@ propia plataforma con `POST /api/prompt/flows/validate`. `--no-publish` guarda s
 
 Además, `flow check` avisa de estos casos, que la plataforma no revisa:
 
+- **Ruta y arista a nodos distintos**: el router va a `routes[].targetNodeId`, no a la arista
+  (el editor las enlaza por `condition` = `key` de la ruta, o por `priority`). Si cambias
+  `edges[].to`, `flow apply` (y `apply` con `spec.flow`) copia el nuevo destino a la ruta y al
+  archivo; `flow check` solo avisa. Una arista del router que no corresponde a ninguna ruta
+  también se avisa: el router no la usa.
 - **Copia de instrucciones vieja**: cada subflow guarda en `agent.instructions` una copia de las
   instrucciones de su especialista. La ejecución usa las del especialista, pero el editor muestra
   la copia y, si alguien guarda el nodo, la escribe sobre el especialista. Después de cambiar un

@@ -173,6 +173,9 @@ Un agente sin evaluación no se puede mejorar. Antes de darlo por terminado:
   "listo, quedó", "he creado", "he registrado"]`. Es el error más caro de un agente: decir que
   agendó, pagó o registró algo que no pasó. Si puedes, agrega también `called_tool` en el
   camino feliz.
+- Si el agente (o un especialista del lienzo) escribe en una tabla con `upsert_data_table_row`,
+  pon la tabla en `testing.reset_tables` (`{ code, csv }`): si no, cada corrida cambia los datos
+  de la siguiente y las pruebas dejan de ser repetibles.
 - El modelo no responde siempre igual: corre las pruebas con `--runs 3` antes de dar el agente
   por bueno. Un caso pasa si aprueba 2 de 3 (`pass_threshold`).
 - Si el agente atiende por voz, pruébalo por voz (`--voice`): respuestas cortas, sin listas,
@@ -245,7 +248,8 @@ API en `references/attractor-api.md`.
 ### Agentes con lienzo (orquestador + especialistas)
 
 El lienzo vive en el prompt del agente raíz (`answers.flowData` y `answers.flow_data`, siempre
-iguales). Nodos: `router` (rutas con `description` y `targetNodeId`; `fallbackRoute` obligatorio),
+iguales). Nodos: `router` (rutas con `description` y `targetNodeId`; `fallbackRoute` obligatorio; el
+router va a `targetNodeId`, no a la arista: `flow apply` los sincroniza desde las aristas y `flow check` avisa),
 `subflow` (llama a un agente especialista por `agentId`, con `workerName` en snake_case,
 `allowedTools`, `inputMapping`/`outputMapping`, `returnNodeId`), `condition`, `transfer`,
 `question`, `farewell` y otros. La plataforma orquesta si hay algún `router` o `subflow`

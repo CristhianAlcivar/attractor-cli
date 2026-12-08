@@ -36,7 +36,7 @@ import {
 } from "./profiles.mjs";
 import { listChannels, readAgent } from "./lib/api.mjs";
 import {
-  cleanFlow, diffFlow, flowOf, orchestrates, refreshAgentCopies, sameFlow, saveFlow, specialistCodes, toolReader, validateFlow,
+  cleanFlow, describeRouteSync, diffFlow, flowOf, orchestrates, refreshAgentCopies, sameFlow, saveFlow, specialistCodes, syncRouterTargets, toolReader, validateFlow,
 } from "./lib/flow.mjs";
 import { connectClient, disableTrigger, ensureTrigger, findAgent } from "./lib/session.mjs";
 import { applyMemory, describeCustomerMemory } from "./lib/memory.mjs";
@@ -387,17 +387,26 @@ async function flowApply(file, agentName) {
   // Una sola lectura por especialista (y de las tablas) para revisar y para refrescar las copias.
   const readTools = toolReader(api, { workspace: workspace?.code });
   let f = original;
+  let local = false; // ¿hay que reescribir el archivo?
+  // El router decide con routes[].targetNodeId: se toma de la arista que se ve en el editor.
+  const sync = syncRouterTargets(f);
+  if (sync.changes.length) {
+    f = sync.flow;
+    local = true;
+    console.log(`· Rutas sincronizadas con sus aristas:\n    ${sync.changes.map(describeRouteSync).join("\n    ")}`);
+  }
   if (rest.includes("--refresh-agents")) {
-    const r = await refreshAgentCopies(original, readTools);
+    const r = await refreshAgentCopies(f, readTools);
     f = r.flow;
+    local ||= r.refreshed.length > 0;
     console.log(r.refreshed.length
       ? `· Instrucciones copiadas de su especialista (node.agent.instructions):\n    ${r.refreshed.join("\n    ")}`
       : "· Las copias de instrucciones de los subflujos ya coinciden con sus especialistas");
-    // El archivo local también: si no, el próximo flow apply devolvería las copias viejas.
-    if (r.refreshed.length && !dry) {
-      writeFileSync(file, JSON.stringify(raw.agent ? { agent: raw.agent, ...f } : f, null, 2) + "\n");
-      console.log(`· ${file} actualizado`);
-    }
+  }
+  // El archivo local también: si no, el próximo flow apply devolvería lo viejo.
+  if (local && !dry) {
+    writeFileSync(file, JSON.stringify(raw.agent ? { agent: raw.agent, ...f } : f, null, 2) + "\n");
+    console.log(`· ${file} actualizado`);
   }
 
   const check = await validateFlow(api, f, { rootCode: service.code, readTools });
