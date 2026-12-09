@@ -206,6 +206,19 @@ Cuando la persona quiere el agente funcionando (no solo el diseño), aplica la s
 workspace), compara y solo actualiza lo que cambió, publica y vuelve a probar. Contratos de la
 API en `references/attractor-api.md`.
 
+**Antes de empezar, revisa los permisos** con `attractor doctor <spec.json>`: dice cuáles le
+faltan al rol de la aplicación API y qué se pierde sin cada uno. Si falta alguno que el agente
+va a necesitar, pídeselo a la persona AL INICIO, no cuando falle a mitad del trabajo
+(Configuración → Usuarios y permisos → Roles → el rol de la aplicación API):
+
+| Módulo | Para qué |
+|---|---|
+| SERVICE, PROMPT, CONFIGURATION, DATA ACTION (leer, crear, editar); KNOWLEDGE (leer, crear); PROVIDER, MODEL, WORKSPACES (leer) | crear y actualizar el agente: siempre |
+| DATA TABLES (leer, crear, editar) | tablas de datos, `agent_access`, comprobar `query_data_table`/`upsert_data_table_row` en el lienzo y `testing.reset_tables` |
+| TOOL LOGS (leer) | `called_tool`/`not_called_tool`, `attractor logs`, `chat --tools`, las herramientas de cada turno en las pruebas |
+| ANALYTICS (leer) | `attractor trace` y `chat --trace`: la ruta elegida y el motivo técnico cuando falla un trabajador. Imprescindible para depurar un lienzo |
+| CHANNEL (leer) | `attractor channels` |
+
 1. **Spec.** `attractor init <carpeta>` crea una `spec.json` de ejemplo con su schema. Llénala
    con lo decidido: `name` y `objective` obligatorios; `instructions` (el system prompt),
    `tone`, `constraints`, `initial_message`, `model` (`{provider, name}` o `{code}`),

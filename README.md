@@ -43,13 +43,16 @@ rol con estos permisos:
 | SERVICE, PROMPT, CONFIGURATION, DATA ACTION | leer, crear, editar |
 | KNOWLEDGE | leer, crear |
 | PROVIDER, MODEL, WORKSPACES | leer |
-| DATA TABLES | leer, crear, editar (si la spec usa `data_tables`; leer también para comprobar `query_data_table`/`upsert_data_table_row` en el lienzo) |
-| TOOL LOGS | leer (opcional: `expect.called_tool`/`not_called_tool`, `attractor logs`, `chat --tools` y los timeouts en `doctor`) |
-| ANALYTICS | leer (opcional: `attractor trace` y `chat --trace`, el motivo técnico cuando falla un trabajador del lienzo) |
+| DATA TABLES | leer, crear, editar (si la spec usa `data_tables` o `testing.reset_tables`; leer también para comprobar `query_data_table`/`upsert_data_table_row` en el lienzo) |
+| TOOL LOGS | leer (`expect.called_tool`/`not_called_tool`, `attractor logs`, `chat --tools`, las herramientas de cada turno en las pruebas y los timeouts en `doctor`) |
+| ANALYTICS | leer (`attractor trace` y `chat --trace`: la ruta elegida y el motivo técnico cuando falla un trabajador. Imprescindible para depurar un agente con lienzo) |
 | CHANNEL | leer (opcional: para `attractor channels`) |
 
 Copia el **client ID** (`atr_…`) y el **client secret** (`atrs_…`). El secret se muestra una
 sola vez.
+
+`attractor doctor <spec.json>` comprueba DATA TABLES, TOOL LOGS y ANALYTICS y dice qué se pierde
+sin cada uno (el resto se nota en el primer `apply`).
 
 ## 2. Conéctate
 

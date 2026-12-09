@@ -121,3 +121,19 @@ test("doctor: revisa el lienzo del agente, los allowedTools de cada subflow y la
   assert.match(fails[0].detail, /no_existe \(no es una acción de datos/);
   assert.match(checks.find((c) => c.area === "Memoria").detail, /memoria del cliente apagada/);
 });
+
+test("doctor: TOOL LOGS y ANALYTICS, ok con acceso y aviso con 403", async () => {
+  let checks = await doctor();
+  assert.equal(checks.find((c) => c.area === "Permiso TOOL LOGS").status, "ok");
+  assert.equal(checks.find((c) => c.area === "Permiso ANALYTICS").status, "ok");
+  checks = await doctor({
+    "GET /api/tool-logs": () => ({ status: 403, body: { success: false } }),
+    "GET /api/analytics/:id/events": () => ({ status: 403, body: { success: false } }),
+  });
+  const tools = checks.find((c) => c.area === "Permiso TOOL LOGS");
+  const trace = checks.find((c) => c.area === "Permiso ANALYTICS");
+  assert.equal(tools.status, "warn");
+  assert.match(tools.detail, /TOOL LOGS \(leer\)/);
+  assert.equal(trace.status, "warn");
+  assert.match(trace.detail, /attractor trace ni chat --trace.*ANALYTICS \(leer\)/);
+});
