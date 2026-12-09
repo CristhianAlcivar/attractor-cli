@@ -374,3 +374,18 @@ test("requires («solo si»): expresión inválida, en el respaldo, o «solo si�
   assert.equal(check.source, "plataforma");
   assert.ok(check.warnings.some((w) => /dice «solo si»/.test(w)));
 });
+
+test("requires: avisa si usa una variable que ningún nodo escribe", async () => {
+  const { sharedWriters } = await import("../lib/flow.mjs");
+  const flow = structuredClone(FLOW);
+  flow.nodes[1].subflow.outputMapping = { estado: "bloqueo" };
+  flow.nodes[0].router.extractableVariables = ["motivo"];
+  flow.nodes.push({ id: "n5", type: "subflow", label: "Interno", subflow: { agentId: "esp-1", workerName: "resumen", deliver: false } });
+  assert.deepEqual([...sharedWriters(flow)].sort(), ["bloqueo", "handoffRequested", "handoffTarget", "motivo", "resultado_resumen"]);
+
+  flow.nodes[0].router.routes[0].requires = "has(shared.bloqueo) and shared.motivo != null and len(shared.resultado_resumen) > 0";
+  assert.ok(!validateFlowShape(flow).warnings.some((w) => /ningún nodo del lienzo escribe/.test(w)));
+  flow.nodes[0].router.routes[0].requires = "shared.bloqueo == \"realizado\" and shared.cliente_valido == true";
+  const w = validateFlowShape(flow).warnings.find((x) => /ningún nodo del lienzo escribe/.test(x));
+  assert.match(w, /ruta «emergencias» usa shared\.cliente_valido, que ningún nodo/);
+});
