@@ -632,10 +632,10 @@ async function publish(serviceCode) {
 
 // Enciende el disparador HTTP si está apagado, sin token válido o en modo callback (las pruebas
 // necesitan la respuesta en la misma llamada). Devuelve el token y cómo dejarlo al terminar.
-async function ensureTrigger(serviceCode) {
+async function ensureTrigger(serviceCode, { keep = Boolean(spec.http_trigger?.keep) } = {}) {
   const service = await readService(api, serviceCode);
   const p = triggerPlan(service.integrations?.http_trigger, {
-    keep: Boolean(spec.http_trigger?.keep), newToken: () => randomBytes(24).toString("hex"),
+    keep, newToken: () => randomBytes(24).toString("hex"),
   });
   if (!p.change) return { token: p.token, restore: null };
   await putService(service, { integrations: { http_trigger: p.change } });
@@ -696,7 +696,8 @@ async function resetTables() {
 
 async function runTests(serviceCode, token, voice) {
   const runs = Number(flags.runs ?? spec.testing?.runs ?? 1);
-  const flow = FLOW || flowOf((await readAgent(api, serviceCode).catch(() => ({})))?.prompt);
+  // Con testing.via, serviceCode es el del raíz: su lienzo (no el FLOW de esta spec).
+  const flow = (VIA ? null : FLOW) || flowOf((await readAgent(api, serviceCode).catch(() => ({})))?.prompt);
   if (voice) log(`\n· Pruebas de voz: ${voice.describe()}`);
   const { failed } = await runSuite({
     voice,
@@ -711,10 +712,52 @@ async function runTests(serviceCode, token, voice) {
     lookupTools: createToolLogLookup(api, { serviceCodes: [serviceCode, ...specialistCodes(flow)], sleep: (ms) => new Promise((r) => setTimeout(r, ms)) }),
     newUserId: () => `prueba-${randomBytes(4).toString("hex")}`,
     beforeRun: RESETS.length ? () => resetTables() : null,
-    agentName: spec.name,
+    agentName: VIA ? `${VIA} → ${spec.name}` : spec.name,
     log,
   });
   return failed;
+}
+
+// testing.via: las pruebas de un especialista que solo trabaja dentro de un lienzo van por el
+// agente raíz, con el contexto compartido que le llega ahí. Suelto se comporta distinto.
+const VIA = typeof spec.testing?.via === "string" ? spec.testing.via.trim() : "";
+// agents-ai guarda el especialista resuelto ORCH_AGENT_CACHE_TTL segundos (60 por defecto) en
+// los turnos que no son del playground: tras cambiarlo hay que esperar para probar lo nuevo.
+const AGENT_CACHE_MS = 61_000;
+
+/**
+ * Agentes del workspace cuyo lienzo usa a este como especialista (hasta 50, para avisar que
+ * probarlo suelto no refleja cómo trabaja ahí). Si algo falla, lista vacía: es solo un aviso.
+ */
+async function rootsUsing(code) {
+  try {
+    const data = await api("GET", "/service?page=1&limit=50");
+    const others = (data.services || data.items || []).filter((s) => s.code !== code);
+    const out = [];
+    for (let i = 0; i < others.length; i += 5) {
+      const batch = await Promise.all(others.slice(i, i + 5).map(async (s) => {
+        const { prompt } = await readAgent(api, s.code).catch(() => ({}));
+        return specialistCodes(flowOf(prompt)).includes(code) ? s.name : null;
+      }));
+      out.push(...batch.filter(Boolean));
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/** El agente raíz de testing.via, comprobando que este especialista esté en su lienzo. */
+async function viaTarget(specialistCode) {
+  const root = await findServiceByName(VIA);
+  if (!root) throw new Error(`testing.via: no existe el agente «${VIA}» en este workspace.`);
+  if (root.code === specialistCode) throw new Error("testing.via apunta al mismo agente; quítalo para probarlo suelto.");
+  const { prompt } = await readAgent(api, root.code);
+  const flow = flowOf(prompt);
+  if (!specialistCodes(flow).includes(specialistCode)) {
+    throw new Error(`testing.via: «${VIA}» no tiene a «${spec.name}» en ningún subflow de su lienzo; sus pruebas no llegarían a este agente.`);
+  }
+  return { code: root.code, published: root.publishedVersion != null };
 }
 
 // ---------------------------------------------------------------- Main
@@ -812,21 +855,42 @@ async function main() {
   let failed = 0;
   if (TESTS.length) {
     const published = spec.publish !== false || (service && service.publishedVersion != null);
-    if (!published) {
-      log("· Pruebas omitidas: el agente no tiene versión publicada y el disparador usa esa.");
+    let target = serviceCode;
+    let skip = published ? null : "· Pruebas omitidas: el agente no tiene versión publicada y el disparador usa esa.";
+    if (!skip && VIA) {
+      const via = await viaTarget(serviceCode).catch((err) => fail(err.message));
+      target = via.code;
+      if (!via.published) skip = `· Pruebas omitidas: «${VIA}» (testing.via) no tiene versión publicada y el disparador usa esa.`;
+      else log(`\n· Pruebas por el lienzo de «${VIA}» (testing.via): cada mensaje va al raíz y llega a «${spec.name}» con el contexto compartido`);
+      if (!skip && changed) {
+        log(`· Espero ${Math.round(AGENT_CACHE_MS / 1000)} s: la plataforma guarda el especialista en caché y si no usaría la versión anterior`);
+        await new Promise((r) => setTimeout(r, AGENT_CACHE_MS));
+      }
+    }
+    if (!skip && !VIA) {
+      const roots = await rootsUsing(serviceCode);
+      if (roots.length) {
+        log(`\n⚠ «${spec.name}» es especialista en el lienzo de ${roots.map((r) => `«${r}»`).join(", ")}. Suelto no recibe el contexto `
+          + "compartido ni las reglas del lienzo, así que estas pruebas pueden fallar aunque allí funcione (o al revés). "
+          + `Si solo trabaja dentro del lienzo, pon "testing": { "via": "${roots[0]}" } para probarlo por el raíz.`);
+      }
+    }
+    if (skip) {
+      log(skip);
     } else {
       // Piper se comprueba antes de tocar el disparador: si no responde, no queda encendido.
       const voice = voiceRunner();
       if (voice) await voice.preflight().catch((err) => fail(err.message));
-      const { token, restore } = await ensureTrigger(serviceCode);
+      // El disparador del raíz se deja como estaba (http_trigger.keep es de este agente).
+      const { token, restore } = await ensureTrigger(target, VIA ? { keep: false } : undefined);
       try {
-        failed = await runTests(serviceCode, token, voice);
+        failed = await runTests(target, token, voice);
       } catch (err) {
         log(`✗ ${err.message}`);
         failed = Math.max(failed, 1);
       } finally {
-        if (restore) await restoreTrigger(serviceCode, restore);
-        else if (spec.http_trigger?.keep) {
+        if (restore) await restoreTrigger(target, restore);
+        else if (!VIA && spec.http_trigger?.keep) {
           log(`· Disparador HTTP encendido: POST ${BASE}/api/agents/${serviceCode}/trigger (token en el panel)`);
         }
       }
@@ -969,7 +1033,7 @@ function validateSpec(s) {
   if (testing !== undefined) {
     if (!testing || typeof testing !== "object") errors.push("testing debe ser un objeto");
     else {
-      for (const k of Object.keys(testing)) if (!["runs", "pass_threshold", "voice", "show_tools", "reset_tables"].includes(k)) errors.push(`testing.${k}: campo desconocido`);
+      for (const k of Object.keys(testing)) if (!["runs", "pass_threshold", "voice", "show_tools", "reset_tables", "via"].includes(k)) errors.push(`testing.${k}: campo desconocido`);
       const v = testing.voice;
       if (v !== undefined) {
         const keys = ["enabled", "piper_url", "voice", "speed", "stt_url_env", "language", "out_dir", "strict"];
@@ -981,6 +1045,8 @@ function validateSpec(s) {
           if (v.stt_url_env !== undefined && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(v.stt_url_env)) errors.push("testing.voice.stt_url_env es el nombre de una variable de entorno");
         }
       }
+      if (testing.via !== undefined && (typeof testing.via !== "string" || !testing.via.trim())) errors.push("testing.via es el nombre del agente raíz cuyo lienzo usa a este especialista");
+      if (typeof testing.via === "string" && testing.via.trim() === s.name) errors.push("testing.via no puede ser el mismo agente");
       errors.push(...validateResetTables(testing.reset_tables, { exists: (f) => existsSync(resolve(specDir, f)) }));
       if (testing.show_tools !== undefined && typeof testing.show_tools !== "boolean") errors.push("testing.show_tools es true o false");
       if (testing.runs !== undefined && !(Number.isInteger(testing.runs) && testing.runs >= 1 && testing.runs <= 10)) errors.push("testing.runs es un entero de 1 a 10");

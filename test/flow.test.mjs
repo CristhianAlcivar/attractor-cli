@@ -389,3 +389,24 @@ test("requires: avisa si usa una variable que ningún nodo escribe", async () =>
   const w = validateFlowShape(flow).warnings.find((x) => /ningún nodo del lienzo escribe/.test(x));
   assert.match(w, /ruta «emergencias» usa shared\.cliente_valido, que ningún nodo/);
 });
+
+test("pregunta literal con opciones que otra regla limita", async () => {
+  const { conditionedQuestions } = await import("../lib/flow.mjs");
+  const bad = [
+    'Mira los estados. La pregunta "¿crédito o débito?" SOLO existe si las dos tarjetas están "activa".',
+    'Pregunta: "¿La afectada es la de crédito terminada en [c4] o la de débito terminada en [d4]?".',
+  ].join("\n");
+  const r = conditionedQuestions(bad);
+  assert.equal(r[0].question, "¿crédito o débito?");
+  assert.match(r[0].rule, /SOLO existe si/);
+
+  // Sin regla que la limite, con la condición delante, o con «si ya lo dijo, no preguntes»: nada.
+  assert.deepEqual(conditionedQuestions('Pregunta "¿Lo quiere por WhatsApp o por correo?". Si ya lo dijo, no preguntes.'), []);
+  assert.deepEqual(conditionedQuestions('A) Las dos activas: pregunta "¿crédito o débito?".\nB) Una bloqueada: no la ofrezcas.'), []);
+  assert.deepEqual(conditionedQuestions('Di "¿En qué ciudad se encuentra?". NUNCA preguntes la cédula.'), [], "sin opciones no cuenta");
+
+  // En flow check, por subflow.
+  const { api } = client(specialist({ answers: { instructions: bad } }));
+  const check = await validateFlow(api, FLOW, { platform: false });
+  assert.ok(check.warnings.some((w) => /pregunta literal «¿crédito o débito\?» y otra regla la limita/.test(w)));
+});

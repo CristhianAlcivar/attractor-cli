@@ -256,6 +256,12 @@ anterior).
   pruebas del raíz ven lo que hizo cada especialista dentro del lienzo. Con `flow` en la spec (o
   `"testing": { "show_tools": true }`) cada turno muestra sus herramientas y el handoff. Prueba el
   comportamiento en el raíz: un especialista se comporta distinto dentro del lienzo que suelto.
+- **Especialista que solo trabaja dentro de un lienzo:** suelto no recibe el contexto compartido
+  ni las reglas del lienzo, y sus pruebas fallan aunque allí funcione. Con
+  `"testing": { "via": "<agente raíz>" }` cada mensaje va al disparador del raíz y llega al
+  especialista por el lienzo (los casos incluyen los turnos que llevan hasta él). Si `apply`
+  acaba de cambiar el especialista, espera 60 s: la plataforma lo guarda en caché. Sin `via`,
+  `apply` avisa cuando el agente es especialista en el lienzo de otro.
 - **Agente que escribe en una tabla** (`upsert_data_table_row`): lo que escribe una corrida lo ve
   la siguiente (p. ej. la tarjeta ya figura bloqueada). `testing.reset_tables:
   [{ "code": "<uuid>", "csv": "clientes.csv" }]` devuelve sus filas a las del archivo antes de
@@ -347,6 +353,10 @@ Además, `flow check` avisa de estos casos, que la plataforma no revisa:
   tiene `requires`, o si usa una variable `shared.x` que ningún nodo escribe (`outputMapping` de
   un subflow, `extractableVariables` de un router o `resultKey` de un trabajador interno): esa
   ruta quedaría bloqueada para siempre.
+- **Pregunta literal limitada por otra regla**: las instrucciones de un especialista dan entre
+  comillas una pregunta con opciones («¿crédito o débito?») y otra regla la limita («SOLO existe
+  si…», «NUNCA preguntes…»). El modelo tiende a copiar la pregunta y saltarse la condición. Es una
+  heurística: no avisa si la pregunta ya va precedida de su caso («A) Las dos activas: pregunta…»).
 - **Ruta y arista a nodos distintos**: el router va a `routes[].targetNodeId`, no a la arista
   (el editor las enlaza por `condition` = `key` de la ruta, o por `priority`). Si cambias
   `edges[].to`, `flow apply` (y `apply` con `spec.flow`) copia el nuevo destino a la ruta y al

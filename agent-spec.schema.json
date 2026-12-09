@@ -166,6 +166,7 @@
       "properties": {
         "runs": { "type": "integer", "minimum": 1, "maximum": 10, "default": 1, "description": "Corridas de la suite (--runs lo sobrescribe). Cada corrida usa una conversación nueva." },
         "show_tools": { "type": "boolean", "description": "Muestra las herramientas usadas en cada turno (de GET /api/tool-logs), aunque el caso no tenga called_tool. Por defecto true si el agente tiene lienzo. Se buscan en los registros del raíz y de sus especialistas." },
+        "via": { "type": "string", "minLength": 1, "description": "Nombre del agente raíz cuyo lienzo usa a este como especialista. Las pruebas van al disparador del raíz y llegan a este agente con el contexto compartido real (suelto se comporta distinto). Los casos tienen que incluir los turnos que llevan hasta él. Si apply cambió el agente, espera 60 s (caché de la plataforma) antes de probar. El raíz tiene que estar publicado y tener a este agente en un subflow." },
         "reset_tables": {
           "type": "array",
           "description": "Tablas de datos que vuelven a las filas de un archivo antes de cada corrida de pruebas. Para agentes que escriben en ellas (upsert_data_table_row): sin esto, lo que escribió una corrida cambia la siguiente. No enlaza la tabla al agente; usa las columnas que ya tiene. Exige el permiso DATA TABLES (leer y editar); sin él se avisa y las pruebas siguen.",

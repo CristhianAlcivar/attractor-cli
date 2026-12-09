@@ -173,6 +173,9 @@ Un agente sin evaluación no se puede mejorar. Antes de darlo por terminado:
   "listo, quedó", "he creado", "he registrado"]`. Es el error más caro de un agente: decir que
   agendó, pagó o registró algo que no pasó. Si puedes, agrega también `called_tool` en el
   camino feliz.
+- Un especialista que solo trabaja dentro de un lienzo se prueba por el raíz:
+  `"testing": { "via": "<agente raíz>" }` en su spec. Suelto no recibe el contexto compartido y
+  sus pruebas no dicen nada de cómo trabaja en el lienzo.
 - Si el agente (o un especialista del lienzo) escribe en una tabla con `upsert_data_table_row`,
   pon la tabla en `testing.reset_tables` (`{ code, csv }`): si no, cada corrida cambia los datos
   de la siguiente y las pruebas dejan de ser repetibles.
