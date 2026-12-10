@@ -8,7 +8,7 @@
 //   attractor use <perfil>             Cambia el perfil por defecto
 //   attractor whoami [--profile p]     Comprueba la conexión
 //   attractor logout [<perfil>]        Borra un perfil
-//   attractor apply <spec.json> [--dry-run] [--test-only] [--runs N] [--voice] [--profile p]
+//   attractor apply <spec.json> [--dry-run] [--test-only] [--runs N] [--tokens] [--voice] [--profile p]
 //   attractor doctor <spec.json> [--profile p]   Revisa la spec contra la plataforma, sin cambiar nada
 //   attractor init [carpeta]           Crea spec.json de ejemplo
 //   attractor list [--workspace w] [--search t] [--json] [--profile p]   Lista todos los agentes
@@ -16,7 +16,7 @@
 //   attractor flow get <agente> [--out lienzo.json]          Lienzo del agente (answers.flowData)
 //   attractor flow check <lienzo.json> [<agente>]            Valida el lienzo y los allowedTools de cada subflow
 //   attractor flow apply <lienzo.json> [<agente>] [--dry-run] [--no-publish] [--force] [--refresh-agents]
-//   attractor chat <agente> [--user id] [--message m] [--tools] [--trace]   Conversa por turnos por el disparador
+//   attractor chat <agente> [--user id] [--message m] [--tools] [--trace] [--tokens]   Conversa por turnos por el disparador
 //   attractor logs <agente> [--since 30m|2h|ISO] [--tool t] [--errors] [--limit N] [--json] [--solo-raiz]
 //   attractor trace <conversación> [--json] [--errors]       Traza de una conversación (por qué falló un trabajador)
 //   attractor errors [<agente>] [--since 7d|ISO] [--json] [--solo-raiz]   Dónde se equivoca: turnos, herramientas, ruteo, voz, flujos
@@ -44,6 +44,7 @@ import { applyMemory, describeCustomerMemory } from "./lib/memory.mjs";
 import { TECHNICAL_FAILURE_RE, eventsSince, fetchTrace, formatTraceEvent, isFailure } from "./lib/trace.mjs";
 import { describeHandoff, triggerTurn } from "./lib/trigger.mjs";
 import { fetchToolLogs, formatToolLog, parseSince } from "./lib/toollogs.mjs";
+import { formatUsage, formatUsageTotal, usageTotals } from "./lib/usage.mjs";
 import { fetchAgentErrors, formatAgentErrors, problemCount } from "./lib/agenterrors.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -440,11 +441,13 @@ async function flowApply(file, agentName) {
 // attractor chat <agente>: un turno por línea, misma conversación (mismo user_id).
 async function chat() {
   const [name] = positional();
-  if (!name) throw new Error("Uso: attractor chat <agente> [--user id] [--message m] [--tools] [--trace]");
+  if (!name) throw new Error("Uso: attractor chat <agente> [--user id] [--message m] [--tools] [--trace] [--tokens]");
   const { api, base } = await session();
   const service = await findAgent(api, name);
   const showTools = rest.includes("--tools");
   const showTrace = rest.includes("--trace");
+  const showTokens = rest.includes("--tokens");
+  const usage = usageTotals();
   let traceDenied = false;
   const { codes, names } = showTools ? await withSpecialists(api, service) : { codes: [service.code], names: new Map() };
   const newUser = () => `chat-${randomBytes(4).toString("hex")}`;
@@ -466,6 +469,10 @@ async function chat() {
     const meta = [`status: ${r.status ?? "—"}`, describeHandoff(r.handoff) && `handoff: ${describeHandoff(r.handoff)}`, r.conversationId && `conv: ${r.conversationId}`].filter(Boolean);
     console.log(`  [${meta.join(" · ")}]`);
     console.log(r.reply != null ? `${service.name}: ${r.reply}` : `✗ ${r.error}`);
+    if (showTokens) {
+      usage.add(r.usage);
+      console.log(`  tokens: ${formatUsage(r.usage)}`);
+    }
     if (showTools) {
       // Los registros llegan con retraso. Se buscan en el raíz y en sus especialistas.
       await new Promise((ok) => setTimeout(ok, 2000));
@@ -517,6 +524,7 @@ async function chat() {
       prompt();
     }
     rl.close();
+    if (showTokens && usage.turns > 1) console.log(`\nTokens de la sesión: ${formatUsageTotal(usage.summary())}`);
   } finally {
     await done();
   }
@@ -691,7 +699,7 @@ async function help() {
                                             Lista todos los agentes de la organización
   attractor channels [--search t] [--json]  Lista los canales con su uuid (campo channel)
   attractor init [carpeta]                  Crea una spec.json de ejemplo
-  attractor apply <spec.json> [--dry-run] [--test-only] [--runs N] [--voice] [--profile p]
+  attractor apply <spec.json> [--dry-run] [--test-only] [--runs N] [--tokens] [--voice] [--profile p]
   attractor doctor <spec.json> [--profile p]
                                             Revisa agente, disparador, acciones (y si sus URLs
                                             responden a tiempo), lienzo, tablas e integraciones
@@ -705,11 +713,12 @@ async function help() {
                                             Guarda flowData y flow_data iguales y publica;
                                             --refresh-agents copia a cada subflow las
                                             instrucciones actuales de su especialista
-  attractor chat <agente> [--user id] [--message m] [--tools] [--trace]
+  attractor chat <agente> [--user id] [--message m] [--tools] [--trace] [--tokens]
                                             Conversa por turnos por el disparador (status,
                                             handoff, con --tools las herramientas y con
                                             --trace la traza del turno; si el agente responde
-                                            «problema técnico», muestra por qué falló)
+                                            «problema técnico», muestra por qué falló;
+                                            con --tokens el consumo de cada turno)
   attractor logs <agente> [--since 30m|2h|1d|ISO] [--tool t] [--errors] [--limit N] [--json]
                                             Registros de herramientas: argumentos, errores y
                                             duración; con lienzo suma los especialistas

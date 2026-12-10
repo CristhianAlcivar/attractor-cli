@@ -13,6 +13,7 @@
 //   --test-only  No cambia nada: solo corre las pruebas contra la versión publicada.
 //   --runs N     Repite las pruebas N veces; un caso pasa si aprueba pass_threshold de ellas
 //                (por defecto 2 de 3).
+//   --tokens     Muestra los tokens que consumió cada turno de las pruebas y el total.
 //   --voice      Pruebas de voz con Piper (PIPER_URL, por defecto http://localhost:8100). Con
 //                ATTRACTOR_STT_URL el agente recibe la transcripción del audio.
 //
@@ -54,7 +55,7 @@ const DRY_RUN = Boolean(flags["dry-run"]);
 const TEST_ONLY = Boolean(flags["test-only"]);
 
 if (!specPath) {
-  console.error("Uso: node apply-agent.mjs <spec.json> [--dry-run] [--test-only] [--runs N] [--voice] [--profile <nombre>]");
+  console.error("Uso: node apply-agent.mjs <spec.json> [--dry-run] [--test-only] [--runs N] [--tokens] [--voice] [--profile <nombre>]");
   process.exit(1);
 }
 if (flags.runs !== undefined && !(Number.isInteger(Number(flags.runs)) && Number(flags.runs) >= 1 && Number(flags.runs) <= 10)) {
@@ -707,6 +708,7 @@ async function runTests(serviceCode, token, voice) {
     // Con lienzo se muestran las herramientas de cada turno (las de los subflows se registran
     // con el serviceId del raíz).
     showTools: spec.testing?.show_tools ?? orchestrates(flow),
+    showUsage: Boolean(flags.tokens) || spec.testing?.show_tokens === true,
     trigger: (message, userId) => triggerTurn(serviceCode, token, message, userId),
     // Se buscan en el raíz y en los especialistas del lienzo (ver lib/toollogs.mjs).
     lookupTools: createToolLogLookup(api, { serviceCodes: [serviceCode, ...specialistCodes(flow)], sleep: (ms) => new Promise((r) => setTimeout(r, ms)) }),
@@ -1033,7 +1035,7 @@ function validateSpec(s) {
   if (testing !== undefined) {
     if (!testing || typeof testing !== "object") errors.push("testing debe ser un objeto");
     else {
-      for (const k of Object.keys(testing)) if (!["runs", "pass_threshold", "voice", "show_tools", "reset_tables", "via"].includes(k)) errors.push(`testing.${k}: campo desconocido`);
+      for (const k of Object.keys(testing)) if (!["runs", "pass_threshold", "voice", "show_tools", "show_tokens", "reset_tables", "via"].includes(k)) errors.push(`testing.${k}: campo desconocido`);
       const v = testing.voice;
       if (v !== undefined) {
         const keys = ["enabled", "piper_url", "voice", "speed", "stt_url_env", "language", "out_dir", "strict"];

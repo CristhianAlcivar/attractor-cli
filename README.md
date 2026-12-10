@@ -125,7 +125,7 @@ que tu editor autocomplete y valide los campos.
 | `humanized_chat`, `hide_ids_from_ai`, `trace_enabled` | Respuestas en varias burbujas (WhatsApp), ocultar cédulas/RUC al modelo, traza detallada |
 | `knowledge_graph`, `callbacks`, `channel_handoff`, `idle_followup` | Grafo de conocimiento, devolución de llamadas y aviso al equipo, cambio de canal, seguimiento si el cliente no responde |
 | `tests` | Casos con `expect`: `contains`, `contains_any`, `not_contains`, `matches`, `refuses`, `max_chars`, `called_tool`, `not_called_tool`, `max_seconds`; `new_conversation` por caso |
-| `testing` | `runs`, `pass_threshold` (por defecto 2 de 3), `show_tools`, `reset_tables` y `voice` (pruebas con Piper) |
+| `testing` | `runs`, `pass_threshold` (por defecto 2 de 3), `show_tools`, `show_tokens`, `reset_tables` y `voice` (pruebas con Piper) |
 
 Todos los campos están descritos en [`agent-spec.schema.json`](agent-spec.schema.json).
 
@@ -221,6 +221,7 @@ attractor apply mi-agente/spec.json             # aplica, publica si algo cambi�
 attractor apply mi-agente/spec.json --test-only # solo las pruebas, contra la versión publicada
 attractor apply mi-agente/spec.json --test-only --runs 3   # cada caso debe pasar 2 de 3
 attractor apply mi-agente/spec.json --test-only --voice    # pruebas por voz con Piper
+attractor apply mi-agente/spec.json --test-only --tokens   # tokens de cada turno y el total
 attractor apply mi-agente/spec.json --profile acme
 ```
 
@@ -248,6 +249,11 @@ anterior).
   una nueva desde ahí.
 - `--runs N` (o `testing.runs`) repite la suite con conversaciones nuevas; un caso pasa si aprueba
   `pass_threshold` de las corridas (por defecto 2 de 3), porque el modelo no responde siempre igual.
+- `--tokens` (o `"testing": { "show_tokens": true }`) muestra lo que consumió cada turno
+  (entrada, salida, total y modelo) y al final el total de la suite, con el promedio por turno y,
+  con `--runs`, el de cada corrida. Sale del `usage` que ya trae la respuesta del disparador; en
+  un agente con lienzo es la suma del router y de los especialistas de ese turno. Sirve para
+  comparar el costo antes y después de cambiar las instrucciones, la KB o el modelo.
 - `expect.called_tool` exige que el agente haya usado esa herramienta y `expect.not_called_tool`
   que **no** la haya usado en ese turno (p. ej. `bloquear_tarjeta` antes de que el cliente
   confirme). El disparador no devuelve trazas: la CLI lo comprueba en los logs de herramientas
@@ -397,7 +403,8 @@ attractor errors "Mi agente" --since 7d           # dónde se equivoca: resumen 
 estaba al salir. Cada turno muestra `status`, si pidió pasar a una persona (`handoff`), la
 conversación y la respuesta; con
 `--tools`, las herramientas del turno con argumentos, errores y duración, y con `--trace` la traza
-del turno (router, trabajadores, herramientas). Si la respuesta es la genérica de fallo («Tuve un
+del turno (router, trabajadores, herramientas). Con `--tokens`, los tokens de cada turno y, al
+salir, el total de la sesión. Si la respuesta es la genérica de fallo («Tuve un
 problema técnico…»), muestra sin pedirlo el motivo técnico. `/nuevo` empieza otra
 conversación y `/salir` (o Ctrl+D) termina. También lee líneas por tubería:
 `printf "hola\nsí" | attractor chat "Mi agente"`.

@@ -223,6 +223,9 @@ Un agente sin evaluación no se puede mejorar. Antes de darlo por terminado:
   de la siguiente y las pruebas dejan de ser repetibles.
 - El modelo no responde siempre igual: corre las pruebas con `--runs 3` antes de dar el agente
   por bueno. Un caso pasa si aprueba 2 de 3 (`pass_threshold`).
+- Para medir el costo, corre las pruebas con `--tokens`: muestra los tokens de cada turno y el
+  total. Compáralo antes y después de un cambio grande (instrucciones, KB, modelo): una KB
+  completa en el contexto o un lienzo con muchos especialistas suben la entrada de cada turno.
 - Si el agente atiende por voz, pruébalo por voz (`--voice`): respuestas cortas, sin listas,
   enlaces ni emojis, y `max_seconds` en los casos largos.
 
@@ -298,8 +301,9 @@ va a necesitar, pídeselo a la persona AL INICIO, no cuando falle a mitad del tr
    herramienta que no tiene.
 6. **Itera sobre la spec, no sobre el panel.** Si una prueba falla, ajusta `instructions`,
    `tools`, las tablas o la KB en la spec y vuelve a aplicar. Para solo repetir las pruebas:
-   `--test-only` (con `--runs 3` para ver si un fallo es constante o casual, y `--voice` para
-   probar por voz con Piper).
+   `--test-only` (con `--runs 3` para ver si un fallo es constante o casual, `--tokens` para
+   ver el consumo y `--voice` para probar por voz con Piper). En una conversación suelta,
+   `attractor chat <agente> --tokens` muestra el consumo de cada turno.
 7. **Después de publicar, mira dónde se equivoca con tráfico real**:
    `attractor errors <agente> [--since 7d]` resume los turnos fallidos y su tipo (`tool_error`,
    `validation_error`, `reasoning_error`, `routing_error`), las acciones de datos y otras
