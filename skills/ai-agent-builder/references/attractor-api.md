@@ -9,7 +9,7 @@ Respuesta siempre `{ success, data, error }`.
 1. En el panel: Configuración → Usuarios y permisos → **Aplicaciones API** → crear una con un rol
    que tenga: SERVICE, PROMPT, CONFIGURATION y DATA ACTION (acciones de datos) (leer, crear, editar), KNOWLEDGE
    (leer, crear), PROVIDER, MODEL y WORKSPACES (leer). Para `data_tables`, también DATA TABLES
-   (leer, crear, editar); para verificar `called_tool`, TOOL LOGS (leer). El rol no puede ser
+   (leer, crear, editar); para verificar `called_tool`, TOOL LOGS (leer); para `attractor errors`, AGENT ERRORS (leer). El rol no puede ser
    `master`. El secret se muestra una sola vez; va en el `.env` junto al spec, nunca en el spec.
    Con la CLI, `attractor login` guarda la credencial en un perfil (ver el README del repositorio);
    el script la toma de ahí si no hay variables `ATTRACTOR_*` ni `.env`.
@@ -240,7 +240,8 @@ nombra y termina con código 2.
 - **Registros**: `GET /api/tool-logs?serviceId=&tool=&status=ok|error|all&startDate=&endDate=&limit=(≤500)&offset=`
   responde `{ rows, total }` de la más reciente a la más antigua: `act_code`, `act_date`,
   `act_action` (`tool_executed`|`tool_failed`), `act_resource_id` (herramienta) y `act_metadata`
-  (JSON en texto: `duration_ms`, `args` enmascarados, `result`, `error`, `channel`, `ok`). No
+  (JSON en texto: `duration_ms`, `args` enmascarados, `result`, `error`, `channel`, `ok`; si la
+  herramienta es una acción de datos, la primera clave es `tool_kind: "data_action"`). No
   trae la conversación. En producción lo que hace un subflow aparece con el `serviceId` del raíz
   (el código de agents-ai lo llama con el del especialista): consulta ambos. La memoria del
   cliente no deja registros.
@@ -281,6 +282,32 @@ nombra y termina con código 2.
   técnico…») deja un evento `validation` con `status: "failed"`, `metadata.errorCode` y el
   motivo técnico en `metadata.reason`. Args y salidas solo con `trace_enabled`. La respuesta
   del disparador no trae el error.
+- **Errores del agente** (módulo AGENT ERRORS, leer; por defecto solo el Super Administrador):
+  `GET /api/agent-errors/activity|conversations|flows?startDate=&endDate=&serviceId=&tz=`
+  (ISO; sin fechas, 7 días; más de 92 días → 400). El gateway fuerza la organización del token.
+  `activity` → `{ window, truncated, turns { total, failed, needsReview, byType[{type,count}],
+  byCode[{type,code,count}] }, tools { total, failed, dataActionFailed, byTool[{ tool, service,
+  kind: data_action|other, total, failed, lastError, lastAt }], topErrors[] }, technical,
+  agents[{ service, turns, failedTurns, needsReview, toolCalls, toolFailures,
+  dataActionFailures }], days[] }` (tipos de fallo: `tool_error`, `validation_error`,
+  `reasoning_error`, `routing_error`). `conversations` → `{ voice { replies, misheard, silence,
+  flowFailures, guardDrops, byAgent[] }, router { routed, fallbacks, byAgent[] } }`. `flows` →
+  `{ executions { total, failed }, totals { failedNodes, dataActionFailures, misunderstood },
+  dataActions[], otherNodes[], understanding[], days[] }`. `serviceId` filtra por un agente: lo
+  de un especialista del lienzo queda con el especialista. Son tres servicios: uno puede fallar
+  y los otros responder. `tools.byTool[].kind` solo distingue las llamadas hechas desde el
+  2026-12-09; las anteriores salen como `other`.
+- **Contexto del turno en herramientas de la plataforma**: en callbacks, cambio de canal y
+  `query_knowledge_graph`, `conversation_id`, `contact_ref`, `turn_channel` y `customer_ref` los
+  pone la plataforma; lo que el modelo escriba en esos campos se descarta. No sirve pedirle en
+  las instrucciones que los rellene.
+- **Callbacks hacia Genesys Cloud**: si el turno llega por un despliegue que deriva a Genesys
+  (mensajería con cola, o voz con `routing_mode = genesys_native`), `registrar_callback` crea el
+  callback en la cola de Genesys y responde `destination: "genesys"`; no hay aviso al equipo ni
+  recordatorio de la plataforma. Necesita un teléfono (el dictado o el del contacto) y el
+  permiso `conversation:callback:create` en el cliente OAuth de Genesys. Si Genesys no lo
+  acepta, queda como callback de la plataforma con el motivo en la bandeja. En otros canales
+  siempre queda en la plataforma.
 - **Timeouts desde la plataforma**: una URL que responde desde la máquina local puede dar
   `mcp_call_error: timed out` o `timeout of 30000ms exceeded` desde la plataforma (p. ej.
   postman-echo.com). `attractor doctor` cruza la prueba local con esos registros.

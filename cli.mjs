@@ -19,6 +19,7 @@
 //   attractor chat <agente> [--user id] [--message m] [--tools] [--trace]   Conversa por turnos por el disparador
 //   attractor logs <agente> [--since 30m|2h|ISO] [--tool t] [--errors] [--limit N] [--json] [--solo-raiz]
 //   attractor trace <conversación> [--json] [--errors]       Traza de una conversación (por qué falló un trabajador)
+//   attractor errors [<agente>] [--since 7d|ISO] [--json] [--solo-raiz]   Dónde se equivoca: turnos, herramientas, ruteo, voz, flujos
 //   attractor trigger <agente> [status|off]                  Estado del disparador HTTP, o apagarlo
 //   attractor memory <agente> [status|on|off] [--especialistas] [--dry-run]   Memoria del cliente (solo el perfil)
 //
@@ -43,6 +44,7 @@ import { applyMemory, describeCustomerMemory } from "./lib/memory.mjs";
 import { TECHNICAL_FAILURE_RE, eventsSince, fetchTrace, formatTraceEvent, isFailure } from "./lib/trace.mjs";
 import { describeHandoff, triggerTurn } from "./lib/trigger.mjs";
 import { fetchToolLogs, formatToolLog, parseSince } from "./lib/toollogs.mjs";
+import { fetchAgentErrors, formatAgentErrors, problemCount } from "./lib/agenterrors.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_URL = "https://attractoragents.com";
@@ -57,7 +59,7 @@ const flag = (name) => {
 const VALUE_FLAGS = /^--(profile|url|client-id|search|workspace|runs|out|user|message|since|limit|tool)$/;
 const positional = () => rest.filter((a, i) => !a.startsWith("--") && !(i > 0 && VALUE_FLAGS.test(rest[i - 1])));
 
-const commands = { login, profiles, use, whoami, logout, apply, doctor, init, list, agents: list, channels, flow, chat, logs, trace, trigger, memory, help };
+const commands = { login, profiles, use, whoami, logout, apply, doctor, init, list, agents: list, channels, flow, chat, logs, errors, trace, trigger, memory, help };
 const run = commands[cmd] || help;
 run().catch((err) => {
   console.error(`✗ ${err.message}`);
@@ -555,6 +557,45 @@ async function withSpecialists(api, service) {
   return { codes: [service.code, ...specialistCodes(flowOf(prompt))].filter((c, i, a) => a.indexOf(c) === i), names };
 }
 
+// attractor errors [<agente>]: resumen del tablero «Errores del agente» (por defecto 7 días).
+async function errors() {
+  const [name] = positional();
+  const since = parseSince(flag("since") ?? "7d");
+  const { api } = await session();
+  const width = (process.stdout.columns || 160) - 8;
+  const range = `desde ${since.replace("T", " ").slice(0, 16)} UTC`;
+
+  if (!name) {
+    const summary = await fetchAgentErrors(api, { since });
+    if (rest.includes("--json")) return console.log(JSON.stringify(summary, null, 2));
+    const names = new Map();
+    const data = await api("GET", "/service?page=1&limit=100").catch(() => ({}));
+    for (const s of data.services || data.items || []) names.set(s.code, s.name);
+    console.log(`Errores de los agentes de la organización ${range}`);
+    for (const l of formatAgentErrors(summary, { width, byAgent: true, nameOf: (c) => names.get(c) ?? c })) console.log(l);
+    if (!problemCount(summary) && !summary.missing.length) console.log("Sin problemas registrados en el rango.");
+    return;
+  }
+
+  const service = await findAgent(api, name);
+  // `serviceId` filtra por un agente: con lienzo se consulta también cada especialista.
+  const { codes, names } = rest.includes("--solo-raiz") ? { codes: [service.code], names: new Map([[service.code, service.name]]) } : await withSpecialists(api, service);
+  const results = [];
+  for (const code of codes) results.push({ code, agent: names.get(code) ?? code, ...(await fetchAgentErrors(api, { serviceCode: code, since })) });
+  if (rest.includes("--json")) return console.log(JSON.stringify(results, null, 2));
+
+  const scope = codes.length > 1 ? ` y ${codes.length - 1} especialista(s) de su lienzo` : "";
+  console.log(`Errores de «${service.name}»${scope} ${range}`);
+  for (const r of results) {
+    const problems = problemCount(r);
+    if (codes.length > 1) console.log(`\n[${r.agent}]${problems || r.missing.length ? "" : " sin problemas registrados"}`);
+    if (codes.length > 1 && !problems && !r.missing.length) continue;
+    for (const l of formatAgentErrors(r, { width })) console.log(l);
+    if (codes.length === 1 && !problems && !r.missing.length) console.log("Sin problemas registrados en el rango.");
+  }
+  console.log("\nDetalle fila por fila: attractor logs <agente> --errors · attractor trace <conversación> --errors");
+}
+
 // attractor trace <conversación>: eventos que el panel muestra en el detalle de la conversación.
 async function trace() {
   const [conv] = positional();
@@ -677,6 +718,11 @@ async function help() {
                                             Traza de la conversación: router, trabajadores,
                                             herramientas y el motivo técnico de cada fallo
                                             (requiere ANALYTICS en el rol de la aplicación)
+  attractor errors [<agente>] [--since 7d|ISO] [--json]
+                                            Dónde se equivoca: turnos fallidos, herramientas y
+                                            acciones de datos que fallan, ruteo sin ruta, voz y
+                                            flujos (7 días; sin agente, toda la organización;
+                                            requiere AGENT ERRORS en el rol de la aplicación)
   attractor trigger <agente> [status|off]   Estado del disparador HTTP, o apagarlo
   attractor memory <agente> [status|on|off] [--especialistas] [--dry-run]
                                             Memoria del cliente (entre conversaciones). Solo

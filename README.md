@@ -46,12 +46,13 @@ rol con estos permisos:
 | DATA TABLES | leer, crear, editar (si la spec usa `data_tables` o `testing.reset_tables`; leer también para comprobar `query_data_table`/`upsert_data_table_row` en el lienzo) |
 | TOOL LOGS | leer (`expect.called_tool`/`not_called_tool`, `attractor logs`, `chat --tools`, las herramientas de cada turno en las pruebas y los timeouts en `doctor`) |
 | ANALYTICS | leer (`attractor trace` y `chat --trace`: la ruta elegida y el motivo técnico cuando falla un trabajador. Imprescindible para depurar un agente con lienzo) |
+| AGENT ERRORS | leer (opcional: `attractor errors`, el resumen de dónde se equivoca el agente. Está en el grupo «Agentes e IA» de Roles; por defecto solo lo tiene el Super Administrador) |
 | CHANNEL | leer (opcional: para `attractor channels`) |
 
 Copia el **client ID** (`atr_…`) y el **client secret** (`atrs_…`). El secret se muestra una
 sola vez.
 
-`attractor doctor <spec.json>` comprueba DATA TABLES, TOOL LOGS y ANALYTICS y dice qué se pierde
+`attractor doctor <spec.json>` comprueba DATA TABLES, TOOL LOGS, ANALYTICS y AGENT ERRORS y dice qué se pierde
 sin cada uno (el resto se nota en el primer `apply`).
 
 ## 2. Conéctate
@@ -389,6 +390,7 @@ attractor chat "Mi agente" --tools                # conversa por turnos, mismo u
 attractor chat "Mi agente" --message "Hola"       # un solo turno
 attractor logs "Mi agente" --since 2h --errors    # registros de herramientas
 attractor trace <conversación> --errors           # por qué falló un trabajador del lienzo
+attractor errors "Mi agente" --since 7d           # dónde se equivoca: resumen del rango
 ```
 
 `chat` usa el disparador HTTP (versión publicada), lo enciende si hace falta y lo deja como
@@ -412,6 +414,16 @@ con el especialista, así que la CLI consulta los dos. La memoria del cliente
 trabajador falla, su evento trae el motivo técnico (`errorCode` y mensaje); los argumentos y
 salidas solo aparecen si el agente tiene `trace_enabled`. El id de la conversación sale en
 `chat` como `conv:`.
+
+`errors` resume el tablero «Errores del agente» del panel (`GET /api/agent-errors/…`, permiso
+AGENT ERRORS de lectura): turnos que la plataforma dio por fallidos y por qué, turnos que pidieron
+revisión humana, herramientas que fallan (las acciones de datos aparte, con su último error),
+turnos en los que el router no encontró ruta, y en voz y flujos guiados lo que no entendió. Por
+defecto los últimos 7 días (`--since 30d` o una fecha ISO; máximo 92 días). Con lienzo consulta
+también cada especialista (`--solo-raiz` para no hacerlo); sin agente resume toda la
+organización y lista los agentes con más problemas. `--json` da los datos completos. Es un
+resumen: el detalle fila por fila sigue en `logs` y `trace`. Las acciones de datos solo se
+separan del resto de herramientas en las llamadas posteriores al 9 de diciembre de 2026.
 
 ## Usarlo con Claude
 
@@ -463,6 +475,7 @@ Ver [`platform-usage.md`](skills/ai-agent-builder/references/platform-usage.md).
 
 Se configura en el panel:
 - agentes de voz en telefonía o salientes;
+- sincronización de la base de conocimiento con Microsoft 365 o SFTP;
 - skills, especialización y el resto del perfil del agente (de él, la spec solo maneja la memoria);
 - perfiles de autenticación de las acciones de datos. Créalos en el panel y referéncialos con
   `auth_profile`;
