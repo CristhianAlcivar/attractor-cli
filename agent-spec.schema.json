@@ -91,6 +91,27 @@
 
     "channel": { "type": "string", "format": "uuid", "description": "Canal donde desplegarlo: uuid de `attractor channels` (GET /api/channel). Sin canal no se despliega." },
     "publish": { "type": "boolean", "default": true },
+    "skills": {
+      "type": "array",
+      "maxItems": 60,
+      "description": "Skills del catálogo de la plataforma (código, p. ej. \"product-discovery\"). Es el conjunto completo: apply deja exactamente estos y quita los demás; sin el campo no se tocan. Se aplican en vivo, sin publicar. Los códigos están en el panel (IA y automatización → Skills).",
+      "items": {
+        "oneOf": [
+          { "type": "string", "minLength": 1, "description": "Código del skill: queda activo y conserva la prioridad y la config que ya tuviera." },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["skill"],
+            "properties": {
+              "skill": { "type": "string", "minLength": 1, "description": "Código del skill." },
+              "enabled": { "type": "boolean", "default": true, "description": "false = asignado pero desactivado." },
+              "priority": { "type": "integer", "minimum": 0, "maximum": 100 },
+              "config": { "type": "object", "description": "Config del vínculo agente-skill con la forma de la plataforma (p. ej. { settings } en commercial-intelligence, instructionsAppend)." }
+            }
+          }
+        ]
+      }
+    },
     "memory": {
       "type": "object",
       "additionalProperties": false,

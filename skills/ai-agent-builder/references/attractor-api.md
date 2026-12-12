@@ -246,6 +246,24 @@ nombra y termina con código 2.
   (el código de agents-ai lo llama con el del especialista): consulta ambos. La memoria del
   cliente no deja registros.
 
+## Skills del agente
+
+Rutas de service-service bajo `/api/service` (módulo SERVICE):
+
+- `GET /api/service/skills` → catálogo `[{ id, code, name, category, activation: auto|always|manual,
+  enabled, system, requiredTools: [capacidad], optionalTools, permissions, … }]`. `code` es la
+  clave que se asigna (`product-discovery`). `GET /api/service/skills/meta` →
+  `{ toolCapabilities: [{ id, name, tools: [patrón] }], permissions, … }`; un patrón con `*` al
+  final es un prefijo.
+- `GET /api/service/:id/skills` → `[{ linkId, enabled, priority, config, skill: {…catálogo} }]`.
+- `PUT /api/service/:id/skills` con `{ skills: [{ skill, enabled, priority?, config? }] }`
+  reemplaza el conjunto (máximo 60; acepta también códigos sueltos). `POST` agrega sin quitar;
+  `PATCH|DELETE /api/service/:id/skills/:skillId` cambian o quitan uno.
+- Se leen en vivo al armar el bot-config (`agent_profile` y `skills`): no hace falta publicar.
+- El panel marca un skill con triángulo si una capacidad requerida no tiene ninguna herramienta
+  del agente que coincida con sus patrones, y con candado si el agente restringe permisos
+  (`profile.permissions` presente) y no tiene uno de los `permissions` del skill.
+
 ## Memoria y ajustes del agente
 
 - **Memoria**: en el perfil del agente, `GET`/`PUT /api/service/:code/profile`

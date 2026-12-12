@@ -41,6 +41,7 @@ import { applyMemory, memoryPolicyFromSpec, validateMemorySpec } from "./lib/mem
 import { validateIntegrationsSpec, resolveIntegrations, diffIntegrations } from "./lib/integrations.mjs";
 import { applyDataTables, loadTable, restoreTableRows, validateDataTablesSpec, validateResetTables } from "./lib/tables.mjs";
 import { verifyLinks } from "./lib/verify.mjs";
+import { describeSkillPlan, normalizeSkills, planSkills, readAgentSkills, readCatalog, validateSkillsSpec, writeSkills } from "./lib/skills.mjs";
 import { parseArgs } from "./lib/args.mjs";
 import { createVoiceRunner, DEFAULT_PIPER_URL } from "./lib/voice.mjs";
 import { createToolLogLookup, runSuite, triggerPlan, DEFAULT_PASS_THRESHOLD } from "./lib/testing.mjs";
@@ -762,6 +763,41 @@ async function viaTarget(specialistCode) {
   return { code: root.code, published: root.publishedVersion != null };
 }
 
+// ---------------------------------------------------------------- Skills
+
+// `skills` es el conjunto completo: apply deja exactamente esos (PUT) y quita los demás. Sin el
+// campo no se tocan. Se aplican en vivo: no cambian la versión ni obligan a publicar.
+const SKILLS = Array.isArray(spec.skills) ? normalizeSkills(spec.skills) : null;
+let skillCatalog = null;
+
+// Antes de escribir nada: un código que no existe detiene apply sin dejar el agente a medias.
+async function checkSkillCatalog() {
+  if (!SKILLS?.length) return;
+  try {
+    skillCatalog = await readCatalog(api);
+  } catch (err) {
+    fail(`No se pudo leer el catálogo de skills: ${err.status === 403 ? "a la aplicación API le falta SERVICE (leer)" : err.message}`);
+  }
+  const { errors } = planSkills([], SKILLS, skillCatalog);
+  if (errors.length) {
+    if (DRY_RUN) for (const e of errors) log(`✗ ${e}`);
+    else fail(`Skills de la spec:\n  - ${errors.join("\n  - ")}`);
+  }
+}
+
+async function applySkills(serviceCode) {
+  if (!SKILLS) return;
+  const current = serviceCode === NEW ? [] : await readAgentSkills(api, serviceCode)
+    .catch((err) => fail(`No se pudieron leer los skills del agente: ${err.message}`));
+  const p = planSkills(current, SKILLS, null);
+  if (!p.changes) {
+    log(`· Skills: sin cambios (${SKILLS.length ? SKILLS.map((x) => x.skill).join(", ") : "ninguno"})`);
+    return;
+  }
+  await mutate(`Skills: ${describeSkillPlan(p)}`, () =>
+    writeSkills(api, serviceCode, p.body, { delayMs: WRITE_VERIFY_DELAY_MS, log }));
+}
+
 // ---------------------------------------------------------------- Main
 
 async function main() {
@@ -787,6 +823,7 @@ async function main() {
       }
       if (check.errors.length) fail(`El lienzo no se puede aplicar:\n  - ${check.errors.join("\n  - ")}`);
     }
+    await checkSkillCatalog();
     const dataActionCodes = await applyTools();
     const kbs = await applyKnowledgeBase();
     const tableCodes = await applyDataTables(spec.data_tables, {
@@ -797,6 +834,7 @@ async function main() {
       tables: (spec.data_tables || []).map((t, i) => ({ label: t.name || t.code, code: tableCodes?.[i] })),
       kbs: (kbs || []).filter((c) => c !== NEW),
       integrations: INTEGRATIONS.patch,
+      skills: SKILLS?.map((x) => x.skill),
     };
 
     if (!service) {
@@ -810,6 +848,7 @@ async function main() {
         if (serviceCode === NEW) await mutate(`Memoria: ${describeMemorySpec()}`, async () => {});
         else await applyMemory(api, serviceCode, MEMORY, { mutate, log, delayMs: WRITE_VERIFY_DELAY_MS });
       }
+      await applySkills(serviceCode);
     } else {
       log(`· El agente "${spec.name}" existe (${service.code}): comparo con la spec.`);
       service = withListedFields(await readService(api, service.code), service);
@@ -821,6 +860,7 @@ async function main() {
       changed = (await updateService(service, kbs)) || changed;
       // La memoria vive en el perfil del agente y se aplica en vivo: no hace falta publicar.
       if (MEMORY) await applyMemory(api, service.code, MEMORY, { mutate, log, delayMs: WRITE_VERIFY_DELAY_MS });
+      await applySkills(service.code);
       if (dataActionCodes && plan.some((p) => p.startsWith("Acción de datos"))) changed = true;
     }
 
@@ -931,6 +971,7 @@ function offlinePlan() {
   }
   log(`  → Prompt "${spec.name}" — objetivo: ${spec.objective}`);
   if (MEMORY) log(`  → Memoria: ${describeMemorySpec()}`);
+  if (SKILLS) log(`  → Skills: ${SKILLS.length ? SKILLS.map((x) => x.skill).join(", ") : "ninguno (quita los que tenga)"} (el catálogo se revisa con credenciales)`);
   if (FLOW) log(`  → Lienzo ${spec.flow}: ${FLOW.nodes.length} nodos, ${(FLOW.edges || []).length} aristas (los especialistas se revisan con credenciales)`);
   log(`  → Configuración con el modelo ${JSON.stringify(spec.model || "(primer proveedor)")}`);
   log(`  → Agente "${spec.name}"${spec.channel ? ` desplegado en el canal ${spec.channel}` : ""}`);
@@ -951,7 +992,7 @@ function validateSpec(s) {
     "$schema", "name", "description", "objective", "instructions", "tone", "language", "constraints",
     "initial_message", "scope_guard", "conversation_close_minutes", "max_tokens", "model",
     "temperature", "timezone", "knowledge_base", "data_tables", "tools", "integrations", "channel", "publish", "http_trigger",
-    "tests", "test_messages", "testing", "flow", "memory",
+    "tests", "test_messages", "testing", "flow", "memory", "skills",
     "humanized_chat", "hide_ids_from_ai", "trace_enabled", "knowledge_graph", "callbacks", "channel_handoff", "idle_followup",
   ]);
   for (const k of Object.keys(s)) if (!allowed.has(k)) errors.push(`campo desconocido: ${k}`);
@@ -1017,6 +1058,7 @@ function validateSpec(s) {
     }
   }
   errors.push(...validateDataTablesSpec(s.data_tables, { exists: (f) => existsSync(resolve(specDir, f)) }));
+  errors.push(...validateSkillsSpec(s.skills));
 
   for (const [i, t] of (s.tests || []).entries()) {
     if (!t?.message) errors.push(`tests[${i}]: falta message`);

@@ -121,6 +121,7 @@ que tu editor autocomplete y valide los campos.
 | `integrations` | `google_maps` (`api_key_env`, `region`, `language`, `rate_limit_per_minute`) y `scrape` (`allow_hosts`, `timeout_ms`) |
 | `channel` | Canal donde desplegarlo (uuid; lo ves con `attractor channels`). Sin él no se despliega |
 | `flow` | Ruta al lienzo (JSON de `attractor flow get`). Se valida y se guarda en `flowData` y `flow_data` |
+| `skills` | Skills del catálogo por código (`["commercial-intelligence", "product-discovery"]`) u objetos `{ skill, enabled, priority, config }`. Es el conjunto completo: apply quita los que no estén. Sin el campo no se tocan |
 | `memory` | Memoria del cliente (`enabled`, `retention`, `use_in`, `identify_by`, `custom_label`, `variable_names`) y de la conversación (`window`) |
 | `humanized_chat`, `hide_ids_from_ai`, `trace_enabled` | Respuestas en varias burbujas (WhatsApp), ocultar cédulas/RUC al modelo, traza detallada |
 | `knowledge_graph`, `callbacks`, `channel_handoff`, `idle_followup` | Grafo de conocimiento, devolución de llamadas y aviso al equipo, cambio de canal, seguimiento si el cliente no responde |
@@ -432,6 +433,28 @@ organización y lista los agentes con más problemas. `--json` da los datos comp
 resumen: el detalle fila por fila sigue en `logs` y `trace`. Las acciones de datos solo se
 separan del resto de herramientas en las llamadas posteriores al 9 de diciembre de 2026.
 
+### Skills
+
+```json
+"skills": ["commercial-intelligence", "product-discovery"]
+```
+
+Los códigos son los del catálogo (panel: **IA y automatización → Skills**). La lista es el
+conjunto completo: `apply` deja exactamente esos skills y **quita** los que el agente tenga
+asignados en el panel y no estén en la spec; sin el campo no toca nada. `--dry-run` muestra qué
+agregaría, quitaría o cambiaría. Un código que no existe detiene `apply` antes de escribir nada y
+sugiere los parecidos. Se aplican en vivo: no cambian la versión ni obligan a publicar.
+
+Un código como texto deja el skill activo y conserva la prioridad y la config que ya tuviera. Para
+fijarlas, usa un objeto: `{ "skill": "product-discovery", "enabled": false, "priority": 80,
+"config": { … } }` (`config` con la forma de la plataforma, p. ej. `settings` de
+`commercial-intelligence`).
+
+`doctor` comprueba que existan en el catálogo, qué cambiaría `apply` y, con la misma regla que el
+panel, si a un skill activo le falta una herramienta para lo que pide (sin ella avisa y no hace
+esa parte) o un permiso, cuando el agente restringe permisos. Si la spec no declara skills,
+revisa los que el agente ya tiene.
+
 ## Usarlo con Claude
 
 El skill `ai-agent-builder` diseña el agente contigo (objetivo, instrucciones, herramientas, base
@@ -483,7 +506,7 @@ Ver [`platform-usage.md`](skills/ai-agent-builder/references/platform-usage.md).
 Se configura en el panel:
 - agentes de voz en telefonía o salientes;
 - sincronización de la base de conocimiento con Microsoft 365 o SFTP;
-- skills, especialización y el resto del perfil del agente (de él, la spec solo maneja la memoria);
+- la especialización y el resto del perfil del agente (la spec maneja los skills y la memoria);
 - perfiles de autenticación de las acciones de datos. Créalos en el panel y referéncialos con
   `auth_profile`;
 - integraciones distintas de Google Maps y Web scraping (SMTP, Google Sheets, Slack, base de

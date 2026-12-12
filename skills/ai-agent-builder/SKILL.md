@@ -272,8 +272,8 @@ va a necesitar, pídeselo a la persona AL INICIO, no cuando falle a mitad del tr
    con lo decidido: `name` y `objective` obligatorios; `instructions` (el system prompt),
    `tone`, `constraints`, `initial_message`, `model` (`{provider, name}` o `{code}`),
    `temperature`, `knowledge_base` (`name` + `files` / `texts` / `articles`, o `code`),
-   `data_tables`, `tools`, `integrations` (`google_maps`, `scrape`), `channel`, `publish`,
-   `http_trigger.keep`, `tests` y `testing`.
+   `data_tables`, `tools`, `integrations` (`google_maps`, `scrape`), `skills`, `channel`,
+   `publish`, `http_trigger.keep`, `tests` y `testing`.
 2. **Pruebas con expectativas.** Cada caso de la Fase 8 va en `tests` como
    `{ message, expect }`. `expect` admite `contains`, `contains_any`, `not_contains`,
    `matches` (regex), `refuses` (debe reconocer que no sabe o declinar), `max_chars`,
@@ -362,6 +362,27 @@ una ruta que solo vale en cierto estado lleva `requires`, p. ej. `"shared.client
   ANALYTICS en el rol de la aplicación API. Para ver el conjunto y no una conversación,
   `attractor errors <raíz>` resume los fallos del raíz y de cada especialista.
 
+### Skills del catálogo
+
+`skills` en la spec asigna capacidades del catálogo de la plataforma por código:
+`"skills": ["commercial-intelligence", "product-discovery"]`. Cada skill trae sus instrucciones
+cortas, las herramientas que pide y cuándo se activa (según el mensaje, siempre o a mano), así
+que no repitas esas reglas en `instructions`.
+
+- **Es el conjunto completo**: apply quita los skills que no estén en la lista, también los que
+  alguien asignó en el panel. Antes de aplicar, corre `--dry-run` y avisa a la persona si va a
+  quitar alguno. Sin el campo, apply no los toca.
+- Usa solo códigos que existan: si no conoces el código, pregunta o pídele que lo copie del panel
+  (IA y automatización → Skills). Un código mal escrito detiene apply y sugiere parecidos.
+- Un skill pide herramientas por capacidad (catálogo de productos, CRM, pagos…). Si el agente no
+  tiene ninguna que la cumpla, el skill avisa y no hace esa parte: `attractor doctor` lo marca.
+  Dale la herramienta (acción de datos, tabla o KB) o no asignes el skill.
+- `commercial-intelligence` es núcleo (siempre activo) y nunca inventa precios, stock ni
+  descuentos: necesita un catálogo y una fuente de condiciones comerciales entre sus
+  herramientas. Para ajustarlo, `{ "skill": "commercial-intelligence", "config": { "settings": {…} } }`.
+- Se aplican en vivo, sin publicar. En un lienzo, cada especialista tiene sus propios skills:
+  van en la spec de ese especialista.
+
 ### Memoria y ajustes del agente
 
 - **Memoria del cliente** (`memory.customer`): el agente recuerda compras, pedidos y
@@ -385,7 +406,7 @@ una ruta que solo vale en cierto estado lleva `requires`, p. ej. `"shared.client
   gestiona Genesys; en las instrucciones basta con que pida un teléfono si no lo tiene.
 
 Lo que la spec todavía no cubre (se configura en el panel): agentes de voz en telefonía o
-salientes; sincronización de la KB con Microsoft 365 o SFTP; skills y especialización del agente; perfiles de autenticación de las acciones de datos; e
+salientes; sincronización de la KB con Microsoft 365 o SFTP; especialización del agente; perfiles de autenticación de las acciones de datos; e
 integraciones distintas de Google Maps y Web scraping (SMTP, Google Sheets, Slack, base de
 datos…).
 
