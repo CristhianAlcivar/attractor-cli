@@ -769,6 +769,9 @@ async function viaTarget(specialistCode) {
 // campo no se tocan. Se aplican en vivo: no cambian la versión ni obligan a publicar.
 const SKILLS = Array.isArray(spec.skills) ? normalizeSkills(spec.skills) : null;
 let skillCatalog = null;
+// Errores que en --dry-run se muestran sin cortar la simulación; al final hacen salir con código 1,
+// para que un script o CI que valida con el dry-run los detecte.
+const dryRunErrors = [];
 
 // Antes de escribir nada: un código que no existe detiene apply sin dejar el agente a medias.
 async function checkSkillCatalog() {
@@ -780,13 +783,18 @@ async function checkSkillCatalog() {
   }
   const { errors } = planSkills([], SKILLS, skillCatalog);
   if (errors.length) {
-    if (DRY_RUN) for (const e of errors) log(`✗ ${e}`);
+    if (DRY_RUN) for (const e of errors) { log(`✗ ${e}`); dryRunErrors.push(e); }
     else fail(`Skills de la spec:\n  - ${errors.join("\n  - ")}`);
   }
 }
 
 async function applySkills(serviceCode) {
   if (!SKILLS) return;
+  // Con un código inválido, apply real se detiene antes de escribir: el plan no lo lista como aplicable.
+  if (DRY_RUN && skillCatalog && planSkills([], SKILLS, skillCatalog).errors.length) {
+    log("· Skills: no se aplicarían, la spec tiene skills con errores (ver ✗ arriba)");
+    return;
+  }
   const current = serviceCode === NEW ? [] : await readAgentSkills(api, serviceCode)
     .catch((err) => fail(`No se pudieron leer los skills del agente: ${err.message}`));
   const p = planSkills(current, SKILLS, null);
@@ -875,8 +883,9 @@ async function main() {
   }
 
   if (DRY_RUN) {
-    log(plan.length ? `\n${plan.length} cambio(s) pendiente(s).` : "\nLa plataforma ya coincide con la spec.");
+    log(plan.length ? `\n${plan.length} cambio(s) pendiente(s).` : dryRunErrors.length ? "\nSin otros cambios pendientes." : "\nLa plataforma ya coincide con la spec.");
     if (TESTS.length) log(`Al aplicar se correrían ${TESTS.length} prueba(s)${RESETS.length ? `, antes restaurando ${RESETS.map((t) => t.name || t.code).join(", ")}` : ""}.`);
+    if (dryRunErrors.length) fail(`La spec no se puede aplicar: ${dryRunErrors.length} error(es) (ver ✗ arriba).`);
     return;
   }
 
