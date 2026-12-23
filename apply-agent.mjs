@@ -625,11 +625,11 @@ async function updateService(service, kbs) {
   return true;
 }
 
-async function publish(serviceCode) {
+async function publish(serviceCode, replacesVersion) {
   const data = await mutate("Publicar", () => api("POST", `/service/${serviceCode}/publish`, { json: {} }));
   if (data === NEW) return;
   log(`  · versión ${data.version ?? "?"}`);
-  log(`  ${PUBLISH_DELAY_NOTICE}`);
+  if (replacesVersion) log(`  ${PUBLISH_DELAY_NOTICE}`);
 }
 
 // ---------------------------------------------------------------- Pruebas
@@ -729,6 +729,11 @@ const VIA = typeof spec.testing?.via === "string" ? spec.testing.via.trim() : ""
 // agents-ai guarda el especialista resuelto ORCH_AGENT_CACHE_TTL segundos (60 por defecto) en
 // los turnos que no son del playground: tras cambiarlo hay que esperar para probar lo nuevo.
 const AGENT_CACHE_MS = 61_000;
+// Tras publicar, el disparador puede seguir respondiendo con la versión anterior ese mismo rato.
+async function waitForNewVersion(reason) {
+  log(`· Espero ${Math.round(AGENT_CACHE_MS / 1000)} s: ${reason}`);
+  await new Promise((r) => setTimeout(r, AGENT_CACHE_MS));
+}
 
 /**
  * Agentes del workspace cuyo lienzo usa a este como especialista (hasta 50, para avisar que
@@ -820,6 +825,7 @@ async function main() {
   let service = await findServiceByName(spec.name);
   let serviceCode = service?.code;
   let changed = false;
+  let replacedVersion = false; // se publicó encima de una versión que ya respondía
   let links = null; // lo que la spec enlaza, para verificarlo al final
 
   if (TEST_ONLY) {
@@ -878,7 +884,8 @@ async function main() {
     if (spec.publish === false) {
       log("· Sin publicar (publish: false)");
     } else if (changed || neverPublished) {
-      await publish(serviceCode);
+      replacedVersion = service?.publishedVersion != null;
+      await publish(serviceCode, replacedVersion);
     } else {
       log("· Nada que publicar");
     }
@@ -916,8 +923,7 @@ async function main() {
       if (!via.published) skip = `· Pruebas omitidas: «${VIA}» (testing.via) no tiene versión publicada y el disparador usa esa.`;
       else log(`\n· Pruebas por el lienzo de «${VIA}» (testing.via): cada mensaje va al raíz y llega a «${spec.name}» con el contexto compartido`);
       if (!skip && changed) {
-        log(`· Espero ${Math.round(AGENT_CACHE_MS / 1000)} s: la plataforma guarda el especialista en caché y si no usaría la versión anterior`);
-        await new Promise((r) => setTimeout(r, AGENT_CACHE_MS));
+        await waitForNewVersion("la plataforma guarda el especialista en caché y si no usaría la versión anterior");
       }
     }
     if (!skip && !VIA) {
@@ -934,6 +940,8 @@ async function main() {
       // Piper se comprueba antes de tocar el disparador: si no responde, no queda encendido.
       const voice = voiceRunner();
       if (voice) await voice.preflight().catch((err) => fail(err.message));
+      // Con testing.via ya se esperó arriba.
+      if (replacedVersion && !VIA) await waitForNewVersion("tras publicar, la versión anterior puede seguir respondiendo y las pruebas la evaluarían");
       // El disparador del raíz se deja como estaba (http_trigger.keep es de este agente).
       const { token, restore } = await ensureTrigger(target, VIA ? { keep: false } : undefined);
       try {

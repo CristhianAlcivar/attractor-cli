@@ -227,7 +227,8 @@ attractor apply mi-agente/spec.json --profile acme
 ```
 
 Tras publicar (`apply` o `flow apply`), la versión anterior puede seguir respondiendo alrededor de
-un minuto; el CLI lo avisa. Si una prueba no refleja el cambio, espera y repítela con `--test-only`.
+un minuto; el CLI lo avisa. Si la spec tiene pruebas, `apply` espera 61 s antes de correrlas cuando
+acaba de publicar sobre una versión anterior (no con un agente nuevo ni con `--test-only`).
 
 | Código de salida | Significado |
 |---|---|
