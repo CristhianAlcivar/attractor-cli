@@ -246,6 +246,39 @@ test("tablas: upsert solo con una tabla visible read_write; sin permiso, «sin v
   assert.deepEqual(warn.subflows[0].unverified, ["upsert_data_table_row"]);
 });
 
+test("especialista con tablas y nodo que no autoriza las herramientas de tablas: aviso", async () => {
+  const { agentTools } = await import("../lib/flow.mjs");
+  const T = (code, name, access) => ({ dtb_code: code, dtb_name: name, dtb_agent_access: access, dtb_status: 1 });
+  const all = [T("t1", "Planes", "read"), T("t2", "Clientes", "read_write"), T("t3", "Oculta", "none")];
+  const warningsFor = async (allowedTools, { linked, tables = all } = {}) => {
+    const { api } = client(specialist({ answers: linked ? { data_tables: linked } : {} }));
+    const r = await validateFlow(api, sub({ allowedTools }), {
+      readTools: () => agentTools(api, "esp-1", { loadTables: async () => tables }), readRows: async () => null, platform: false,
+    });
+    assert.deepEqual(r.errors, []);
+    return r.warnings.filter((w) => /allowedTools/.test(w));
+  };
+
+  const vacio = await warningsFor([]);
+  assert.equal(vacio.length, 1, "un solo aviso por nodo");
+  assert.match(vacio[0], /no recibe ninguna herramienta.*ve 2 tabla\(s\) de datos \(«Planes», «Clientes»\).*query_data_table.*upsert_data_table_row/);
+
+  const soloLectura = await warningsFor([], { linked: [{ code: "t1" }] });
+  assert.match(soloLectura[0], /tiene enlazadas 1 tabla\(s\) de datos \(«Planes»\)/);
+  assert.doesNotMatch(soloLectura[0], /upsert_data_table_row/, "sin tabla read_write no sugiere escribir");
+
+  const otras = await warningsFor(["bloquear_tarjeta"], { linked: ["t1"] });
+  assert.match(otras[0], /allowedTools no incluye herramientas de tablas.*«Planes»/);
+  assert.deepEqual(await warningsFor(["bloquear_tarjeta"]), [], "sin tablas enlazadas y con otras herramientas no avisa");
+  assert.deepEqual(await warningsFor(["query_data_table"], { linked: ["t1"] }), []);
+
+  const sinTablas = await warningsFor([], { tables: [] });
+  assert.doesNotMatch(sinTablas[0], /tabla/);
+  const sinPermiso = await warningsFor([], { linked: ["t1"], tables: null });
+  assert.match(sinPermiso[0], /tiene enlazadas 1 tabla\(s\) de datos \(«t1»\)/, "sin DATA TABLES usa los códigos enlazados");
+  assert.doesNotMatch((await warningsFor([], { tables: null }))[0], /tabla/, "sin permiso ni enlaces no afirma nada");
+});
+
 // ---- memoria por defecto, ejemplos con datos reales y llamadas repetidas
 
 test("memoria del cliente por defecto: un aviso con el raíz y los especialistas sin política", async () => {

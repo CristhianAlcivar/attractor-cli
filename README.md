@@ -374,6 +374,11 @@ Además, `flow check` avisa de estos casos, que la plataforma no revisa:
   `edges[].to`, `flow apply` (y `apply` con `spec.flow`) copia el nuevo destino a la ruta y al
   archivo; `flow check` solo avisa. Una arista del router que no corresponde a ninguna ruta
   también se avisa: el router no la usa.
+- **Especialista con tablas que el nodo no autoriza**: si `allowedTools` está vacío y el
+  especialista ve tablas de datos, el aviso las nombra y pide agregar `query_data_table` (y
+  `upsert_data_table_row` si alguna es `read_write`). Si el nodo autoriza otras herramientas pero
+  ninguna de tablas, solo avisa cuando las tablas están enlazadas al especialista
+  (`answers.data_tables`).
 - **Copia de instrucciones vieja**: cada subflow guarda en `agent.instructions` una copia de las
   instrucciones de su especialista. La ejecución usa las del especialista, pero el editor muestra
   la copia y, si alguien guarda el nodo, la escribe sobre el especialista. Después de cambiar un
