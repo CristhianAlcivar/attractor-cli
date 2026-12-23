@@ -226,6 +226,9 @@ attractor apply mi-agente/spec.json --test-only --tokens   # tokens de cada turn
 attractor apply mi-agente/spec.json --profile acme
 ```
 
+Tras publicar (`apply` o `flow apply`), la versión anterior puede seguir respondiendo alrededor de
+un minuto; el CLI lo avisa. Si una prueba no refleja el cambio, espera y repítela con `--test-only`.
+
 | Código de salida | Significado |
 |---|---|
 | `0` | Todo bien |

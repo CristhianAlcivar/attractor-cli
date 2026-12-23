@@ -35,7 +35,7 @@ import {
   CONFIG_FILE, loadConfig, saveConfig, resolveProfile, fetchToken, fetchWorkspaces, normalizeBaseUrl,
   applyProfileToEnv,
 } from "./profiles.mjs";
-import { listChannels, readAgent } from "./lib/api.mjs";
+import { PUBLISH_DELAY_NOTICE, listChannels, readAgent } from "./lib/api.mjs";
 import {
   cleanFlow, describeRouteSync, diffFlow, flowOf, orchestrates, refreshAgentCopies, sameFlow, saveFlow, specialistCodes, syncRouterTargets, toolReader, validateFlow,
 } from "./lib/flow.mjs";
@@ -436,6 +436,7 @@ async function flowApply(file, agentName) {
   if (rest.includes("--no-publish")) return console.log("· Sin publicar (--no-publish): el disparador y los canales siguen con la versión publicada.");
   const pub = await api("POST", `/service/${service.code}/publish`, { json: {} });
   console.log(`✓ Publicado${pub?.version != null ? ` (versión ${pub.version})` : ""}`);
+  console.log(PUBLISH_DELAY_NOTICE);
 }
 
 // attractor chat <agente>: un turno por línea, misma conversación (mismo user_id).

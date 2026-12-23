@@ -47,7 +47,7 @@ import { createVoiceRunner, DEFAULT_PIPER_URL } from "./lib/voice.mjs";
 import { createToolLogLookup, runSuite, triggerPlan, DEFAULT_PASS_THRESHOLD } from "./lib/testing.mjs";
 import { triggerTurn as callTrigger } from "./lib/trigger.mjs";
 import { cleanFlow, describeRouteSync, diffFlow, flowOf, orchestrates, sameFlow, specialistCodes, syncRouterTargets, validateFlow, validateFlowShape } from "./lib/flow.mjs";
-import { readAgent } from "./lib/api.mjs";
+import { PUBLISH_DELAY_NOTICE, readAgent } from "./lib/api.mjs";
 
 const { flags, positional } = parseArgs(process.argv.slice(2), ["profile", "runs"]);
 const PROFILE = typeof flags.profile === "string" ? flags.profile : undefined;
@@ -627,7 +627,9 @@ async function updateService(service, kbs) {
 
 async function publish(serviceCode) {
   const data = await mutate("Publicar", () => api("POST", `/service/${serviceCode}/publish`, { json: {} }));
-  if (data !== NEW) log(`  · versión ${data.version ?? "?"}`);
+  if (data === NEW) return;
+  log(`  · versión ${data.version ?? "?"}`);
+  log(`  ${PUBLISH_DELAY_NOTICE}`);
 }
 
 // ---------------------------------------------------------------- Pruebas
